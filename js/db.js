@@ -1,0 +1,418 @@
+/* ==========================================================================
+   CUCI KARPET BANGKA — Unified Persistence Layer
+   Supports:
+   1. Supabase Cloud REST API (Multi-Device Online Mode)
+   2. Local Python SQLite API (/api/*)
+   3. LocalStorage Offline Fallback (so static preview / Netlify without Supabase works too)
+   ========================================================================== */
+
+const CKB_DB = (() => {
+  const LS_STATE_KEY = "ckb_app_state_v1";
+  const LS_CLOUD_KEY = "ckb_supabase_config_v1";
+
+  let mode = "localStorage"; // 'supabase' | 'sqlite' | 'localStorage'
+  let cloudConfig = loadCloudConfig();
+  let state = {
+    settings: structuredClone(CKB_CONFIG.DEFAULT_SETTINGS),
+    customers: [],
+    orders: [],
+  };
+
+  function loadCloudConfig() {
+    try {
+      const raw = localStorage.getItem(LS_CLOUD_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (_) {}
+    return { enabled: false, url: "", anonKey: "" };
+  }
+
+  function saveCloudConfig(cfg) {
+    cloudConfig = {
+      enabled: Boolean(cfg.enabled && cfg.url && cfg.anonKey),
+      url: String(cfg.url || "").trim().replace(/\/+$/, ""),
+      anonKey: String(cfg.anonKey || "").trim(),
+    };
+    localStorage.setItem(LS_CLOUD_KEY, JSON.stringify(cloudConfig));
+  }
+
+  function getCloudConfig() {
+    return { ...cloudConfig };
+  }
+
+  function getMode() {
+    return mode;
+  }
+
+  function getState() {
+    return state;
+  }
+
+  function cacheToLocal() {
+    try {
+      localStorage.setItem(LS_STATE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.warn("LocalStorage quota warning:", e);
+    }
+  }
+
+  function mergeSettings(rawSettings) {
+    const def = structuredClone(CKB_CONFIG.DEFAULT_SETTINGS);
+    if (!rawSettings) return def;
+    return {
+      business: { ...def.business, ...(rawSettings.business || {}) },
+      shipping: { ...def.shipping, ...(rawSettings.shipping || {}) },
+      security: { ...def.security, ...(rawSettings.security || {}) },
+      catalog:
+        Array.isArray(rawSettings.catalog) && rawSettings.catalog.length > 0
+          ? rawSettings.catalog
+          : def.catalog,
+    };
+  }
+
+  // ---- Supabase REST helpers ----
+  async function sbFetch(table, method = "GET", body = null, query = "") {
+    const url = `${cloudConfig.url}/rest/v1/${table}${query ? "?" + query : ""}`;
+    const headers = {
+      apikey: cloudConfig.anonKey,
+      Authorization: `Bearer ${cloudConfig.anonKey}`,
+      "Content-Type": "application/json",
+    };
+    if (method === "POST") {
+      headers["Prefer"] = "resolution=merge-duplicates,return=representation";
+    }
+    const resp = await fetch(url, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`Supabase (${resp.status}): ${txt}`);
+    }
+    if (resp.status === 204) return null;
+    const text = await resp.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  async function testSupabaseConnection(url, anonKey) {
+    const cleanUrl = String(url || "").trim().replace(/\/+$/, "");
+    const resp = await fetch(`${cleanUrl}/rest/v1/ckb_settings?select=key&limit=1`, {
+      headers: {
+        apikey: anonKey.trim(),
+        Authorization: `Bearer ${anonKey.trim()}`,
+      },
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`Gagal terhubung (${resp.status}): ${txt}`);
+    }
+    return true;
+  }
+
+  // ---- Init & Load ----
+  async function init() {
+    // 1. Check URL query for quick cloud onboarding (?sb_url=...&sb_key=...)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qUrl = params.get("sb_url");
+      const qKey = params.get("sb_key");
+      if (qUrl && qKey) {
+        saveCloudConfig({ enabled: true, url: qUrl, anonKey: qKey });
+        // Clean sensitive key from address bar
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch (_) {}
+
+    // 2. Try Supabase if configured
+    if (cloudConfig.enabled && cloudConfig.url && cloudConfig.anonKey) {
+      try {
+        const [setRows, custRows, ordRows] = await Promise.all([
+          sbFetch("ckb_settings", "GET", null, "select=*"),
+          sbFetch("ckb_customers", "GET", null, "select=*&order=updated_at.desc"),
+          sbFetch("ckb_orders", "GET", null, "select=*&order=created_at.desc"),
+        ]);
+        const settingsMap = {};
+        (setRows || []).forEach((r) => {
+          settingsMap[r.key] = r.value;
+        });
+        state = {
+          settings: mergeSettings(settingsMap),
+          customers: custRows || [],
+          orders: ordRows || [],
+        };
+        mode = "supabase";
+        cacheToLocal();
+        return state;
+      } catch (e) {
+        console.warn("Supabase unreachable, falling back:", e);
+      }
+    }
+
+    // 3. Try Local Python SQLite API
+    try {
+      const resp = await fetch("/api/state", { cache: "no-store" });
+      if (resp.ok) {
+        const data = await resp.json();
+        state = {
+          settings: mergeSettings(data.settings),
+          customers: data.customers || [],
+          orders: data.orders || [],
+        };
+        mode = "sqlite";
+        cacheToLocal();
+        return state;
+      }
+    } catch (_) {
+      // Static mode without Python server
+    }
+
+    // 4. LocalStorage Fallback
+    mode = "localStorage";
+    try {
+      const cached = localStorage.getItem(LS_STATE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        state = {
+          settings: mergeSettings(parsed.settings),
+          customers: parsed.customers || [],
+          orders: parsed.orders || [],
+        };
+        return state;
+      }
+    } catch (_) {}
+
+    // Seed minimal demo data if completely empty in static localStorage mode
+    state = {
+      settings: structuredClone(CKB_CONFIG.DEFAULT_SETTINGS),
+      customers: [],
+      orders: [],
+    };
+    cacheToLocal();
+    return state;
+  }
+
+  async function refresh() {
+    return init();
+  }
+
+  // ---- CRUD: Customers ----
+  async function saveCustomer(customer) {
+    const ts = new Date().toISOString();
+    const record = {
+      id: customer.id || "cust-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      name: String(customer.name || "").trim(),
+      phone: normalizePhoneWA(customer.phone),
+      address: String(customer.address || "").trim(),
+      landmark: String(customer.landmark || "").trim(),
+      area: customer.area || "pangkalpinang",
+      shareloc_url: String(customer.shareloc_url || "").trim(),
+      shareloc_history: Array.isArray(customer.shareloc_history) ? customer.shareloc_history : [],
+      notes: String(customer.notes || "").trim(),
+      gmaps_reviewed: Boolean(customer.gmaps_reviewed),
+      gmaps_discount_claimed: Boolean(customer.gmaps_discount_claimed),
+      created_at: customer.created_at || ts,
+      updated_at: ts,
+    };
+
+    // Auto-append new shareloc URL to history if unique
+    if (record.shareloc_url) {
+      const exists = record.shareloc_history.some(
+        (h) => (h.url || "").trim() === record.shareloc_url
+      );
+      if (!exists) {
+        record.shareloc_history = [
+          {
+            url: record.shareloc_url,
+            label: record.landmark || record.address.slice(0, 36) || "Lokasi Pelanggan",
+            savedAt: todayStr(0),
+          },
+          ...record.shareloc_history,
+        ];
+      }
+    }
+
+    if (mode === "supabase") {
+      await sbFetch("ckb_customers", "POST", [record]);
+    } else if (mode === "sqlite") {
+      const resp = await fetch("/api/customers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(record),
+      });
+      if (!resp.ok) throw new Error("Gagal menyimpan pelanggan");
+    }
+
+    const idx = state.customers.findIndex((c) => c.id === record.id);
+    if (idx >= 0) state.customers[idx] = record;
+    else state.customers.unshift(record);
+    cacheToLocal();
+    return record;
+  }
+
+  async function deleteCustomer(customerId) {
+    if (mode === "supabase") {
+      await sbFetch("ckb_customers", "DELETE", null, `id=eq.${encodeURIComponent(customerId)}`);
+    } else if (mode === "sqlite") {
+      await fetch(`/api/customers/${encodeURIComponent(customerId)}`, { method: "DELETE" });
+    }
+    state.customers = state.customers.filter((c) => c.id !== customerId);
+    state.orders = state.orders.filter((o) => o.customer_id !== customerId);
+    cacheToLocal();
+  }
+
+  // ---- CRUD: Orders ----
+  async function saveOrder(order) {
+    const ts = new Date().toISOString();
+    const record = {
+      ...order,
+      id: order.id || "ord-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      customer_phone: normalizePhoneWA(order.customer_phone),
+      items: Array.isArray(order.items) ? order.items : [],
+      photos: Array.isArray(order.photos) ? order.photos : [],
+      status_history: Array.isArray(order.status_history) ? order.status_history : [],
+      created_at: order.created_at || ts,
+      updated_at: ts,
+    };
+
+    if (mode === "supabase") {
+      await sbFetch("ckb_orders", "POST", [record]);
+    } else if (mode === "sqlite") {
+      const resp = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(record),
+      });
+      if (!resp.ok) throw new Error("Gagal menyimpan pesanan");
+    }
+
+    const idx = state.orders.findIndex((o) => o.id === record.id);
+    if (idx >= 0) state.orders[idx] = record;
+    else state.orders.unshift(record);
+    cacheToLocal();
+    return record;
+  }
+
+  async function deleteOrder(orderId) {
+    if (mode === "supabase") {
+      await sbFetch("ckb_orders", "DELETE", null, `id=eq.${encodeURIComponent(orderId)}`);
+    } else if (mode === "sqlite") {
+      await fetch(`/api/orders/${encodeURIComponent(orderId)}`, { method: "DELETE" });
+    }
+    state.orders = state.orders.filter((o) => o.id !== orderId);
+    cacheToLocal();
+  }
+
+  // ---- Settings ----
+  async function saveSettings(newSettings) {
+    const merged = mergeSettings(newSettings);
+    const ts = new Date().toISOString();
+
+    if (mode === "supabase") {
+      const rows = Object.entries(merged).map(([key, value]) => ({
+        key,
+        value,
+        updated_at: ts,
+      }));
+      await sbFetch("ckb_settings", "POST", rows);
+    } else if (mode === "sqlite") {
+      const resp = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(merged),
+      });
+      if (!resp.ok) throw new Error("Gagal menyimpan pengaturan");
+    }
+
+    state.settings = merged;
+    cacheToLocal();
+    return merged;
+  }
+
+  async function pushLocalStateToSupabase() {
+    if (!cloudConfig.enabled) throw new Error("Konfigurasi Supabase belum aktif");
+    const ts = new Date().toISOString();
+    const settingRows = Object.entries(state.settings).map(([key, value]) => ({
+      key,
+      value,
+      updated_at: ts,
+    }));
+    await sbFetch("ckb_settings", "POST", settingRows);
+    if (state.customers.length > 0) {
+      await sbFetch("ckb_customers", "POST", state.customers);
+    }
+    if (state.orders.length > 0) {
+      await sbFetch("ckb_orders", "POST", state.orders);
+    }
+    mode = "supabase";
+    return true;
+  }
+
+  async function importBackup(jsonData, replace = true) {
+    if (mode === "sqlite") {
+      const resp = await fetch("/api/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...jsonData, replace }),
+      });
+      if (!resp.ok) throw new Error("Gagal impor backup");
+      return init();
+    }
+    state = {
+      settings: mergeSettings(jsonData.settings || state.settings),
+      customers: jsonData.customers || [],
+      orders: jsonData.orders || [],
+    };
+    if (mode === "supabase") {
+      await pushLocalStateToSupabase();
+    }
+    cacheToLocal();
+    return state;
+  }
+
+  async function clearAllOrdersAndCustomers() {
+    if (mode === "sqlite") {
+      await fetch("/api/clear-demo", { method: "POST", body: "{}" });
+    } else if (mode === "supabase") {
+      // Delete orders then customers
+      for (const o of state.orders) {
+        await sbFetch("ckb_orders", "DELETE", null, `id=eq.${encodeURIComponent(o.id)}`);
+      }
+      for (const c of state.customers) {
+        await sbFetch("ckb_customers", "DELETE", null, `id=eq.${encodeURIComponent(c.id)}`);
+      }
+    }
+    state.orders = [];
+    state.customers = [];
+    cacheToLocal();
+    return state;
+  }
+
+  function generateOrderNumber() {
+    const today = todayStr(0).replace(/-/g, "");
+    const prefix = `CKB-${today}-`;
+    const nums = state.orders
+      .filter((o) => String(o.order_number || "").startsWith(prefix))
+      .map((o) => parseInt(o.order_number.slice(prefix.length), 10) || 0);
+    const next = (nums.length ? Math.max(...nums) : 0) + 1;
+    return `${prefix}${String(next).padStart(3, "0")}`;
+  }
+
+  return {
+    init,
+    refresh,
+    getState,
+    getMode,
+    getCloudConfig,
+    saveCloudConfig,
+    testSupabaseConnection,
+    pushLocalStateToSupabase,
+    saveCustomer,
+    deleteCustomer,
+    saveOrder,
+    deleteOrder,
+    saveSettings,
+    importBackup,
+    clearAllOrdersAndCustomers,
+    generateOrderNumber,
+  };
+})();
