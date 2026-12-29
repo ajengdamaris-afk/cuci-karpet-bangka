@@ -15,6 +15,7 @@ const CKB_NOTA = (() => {
   function renderHtml(order, settings) {
     const biz = settings.business || CKB_CONFIG.DEFAULT_SETTINGS.business;
     const isPickup = order.order_type === "pickup";
+    const isGaransi = Boolean(order.is_warranty_order);
     const statusMeta = getStatusMeta(order.status, order.order_type);
     const payMethodLabel =
       (CKB_CONFIG.PAYMENT_METHODS.find((m) => m.key === order.payment_method) || {}).label ||
@@ -22,7 +23,7 @@ const CKB_NOTA = (() => {
       "-";
 
     const itemsRows =
-      order.is_measured && order.items && order.items.length > 0
+      order.items && order.items.length > 0
         ? order.items
             .map((it, idx) => {
               const spec =
@@ -40,7 +41,7 @@ const CKB_NOTA = (() => {
                 it.note ? ` • ${escapeHtml(it.note)}` : ""
               }</div>
                   </td>
-                  <td class="nota-td-price">${formatRupiah(it.subtotal)}</td>
+                  <td class="nota-td-price">${isGaransi ? '<span style="color:#6d28d9;">GRATIS</span>' : formatRupiah(it.subtotal)}</td>
                 </tr>
               `;
             })
@@ -48,7 +49,11 @@ const CKB_NOTA = (() => {
         : `
           <tr>
             <td colspan="3" class="nota-unmeasured">
-              Estimasi ${order.estimated_carpet_count || 1} karpet — <strong>Menunggu pengukuran di workshop</strong>. Total biaya akan dikonfirmasi setelah karpet diukur.
+              ${
+                isGaransi
+                  ? `Klaim Garansi Cuci Ulang (${order.estimated_carpet_count || 1} karpet) — <strong>GRATIS tanpa biaya</strong>.`
+                  : `Estimasi ${order.estimated_carpet_count || 1} karpet — <strong>Menunggu pengukuran di workshop</strong>. Total biaya akan dikonfirmasi setelah karpet diukur.`
+              }
             </td>
           </tr>
         `;
@@ -95,11 +100,21 @@ const CKB_NOTA = (() => {
             </div>
           </div>
           <div class="nota-badge-col">
-            <span class="nota-doc-label">NOTA DIGITAL</span>
+            <span class="nota-doc-label">${isGaransi ? "GARANSI CUCI ULANG" : "NOTA DIGITAL"}</span>
             <span class="nota-doc-num">${escapeHtml(order.order_number)}</span>
             <span class="nota-status-tag nota-status--${statusMeta.color}">${escapeHtml(statusMeta.label)}</span>
           </div>
         </div>
+
+        ${
+          isGaransi
+            ? `<div style="margin:14px 20px 0; padding:11px 14px; border-radius:10px; background:#ede9fe; border:1px solid #c4b5fd; color:#5b21b6; font-size:12.5px;">
+                <strong>🛡️ KLAIM GARANSI BERSIH — PENCUCIAN ULANG GRATIS (Rp 0)</strong>
+                ${order.warranty_ref_order ? ` • Ref. Nota Asal: <strong class="mono">${escapeHtml(order.warranty_ref_order)}</strong>` : ""}
+                ${order.warranty_reason ? `<div style="margin-top:3px;">Keluhan: <em>${escapeHtml(order.warranty_reason)}</em></div>` : ""}
+              </div>`
+            : ""
+        }
 
         <div class="nota-meta-grid">
           <div class="nota-meta-card">
@@ -110,10 +125,10 @@ const CKB_NOTA = (() => {
           </div>
           <div class="nota-meta-card">
             <div class="nota-meta-title">Info Pesanan</div>
+            <div class="nota-kv"><span>Kode Tag Karpet:</span><strong class="mono" style="color:#155eef;">${escapeHtml(getShortTagCode(order))}</strong></div>
             <div class="nota-kv"><span>Skema:</span><strong>${isPickup ? "Antar-Jemput" : "Datang Langsung"}</strong></div>
             <div class="nota-kv"><span>Tanggal Masuk:</span><strong>${formatDateID(order.received_at || order.created_at)}</strong></div>
             <div class="nota-kv"><span>Est. Selesai (${biz.slaDays || 7} hr):</span><strong>${formatDateID(order.due_date)}</strong></div>
-            <div class="nota-kv"><span>Foto Identifikasi:</span><strong>${(order.photos || []).length} foto tercatat</strong></div>
           </div>
         </div>
 
@@ -131,7 +146,20 @@ const CKB_NOTA = (() => {
         </table>
 
         ${
-          order.is_measured
+          isGaransi
+            ? `
+          <div class="nota-totals">
+            <div class="nota-total-row">
+              <span>Biaya Cuci Ulang &amp; Antar-Jemput</span>
+              <span style="color:#6d28d9; font-weight:700;">GRATIS (Garansi)</span>
+            </div>
+            <div class="nota-grand-total" style="background:#6d28d9;">
+              <span>TOTAL BAYAR</span>
+              <span>Rp 0 (GRATIS)</span>
+            </div>
+          </div>
+        `
+            : order.is_measured
             ? `
           <div class="nota-totals">
             <div class="nota-total-row">
@@ -147,7 +175,20 @@ const CKB_NOTA = (() => {
                 : ""
             }
             ${
-              order.discount_manual > 0
+              order.discount_percent > 0 && order.discount_percent_amount > 0
+                ? `<div class="nota-total-row nota-total-disc">
+                    <span>${escapeHtml(order.discount_label || "Diskon Khusus")} (${order.discount_percent}%)</span>
+                    <span>-${formatRupiah(order.discount_percent_amount)}</span>
+                  </div>`
+                : ""
+            }
+            ${
+              order.discount_nominal > 0
+                ? `<div class="nota-total-row nota-total-disc">
+                    <span>Diskon Tambahan</span>
+                    <span>-${formatRupiah(order.discount_nominal)}</span>
+                  </div>`
+                : !order.discount_percent && order.discount_manual > 0
                 ? `<div class="nota-total-row nota-total-disc">
                     <span>Diskon Tambahan</span>
                     <span>-${formatRupiah(order.discount_manual)}</span>
@@ -171,9 +212,11 @@ const CKB_NOTA = (() => {
             : ""
         }
 
-        <div class="nota-pay-banner ${order.payment_status === "paid" ? "is-paid" : "is-unpaid"}">
+        <div class="nota-pay-banner ${isGaransi || order.payment_status === "paid" ? "is-paid" : "is-unpaid"}">
           ${
-            order.payment_status === "paid"
+            isGaransi
+              ? `<strong>🛡️ GRATIS — GARANSI BERSIH</strong> — Pencucian ulang &amp; antar-jemput tanpa biaya tambahan.`
+              : order.payment_status === "paid"
               ? `<strong>✅ LUNAS</strong> — Pembayaran diterima via ${escapeHtml(payMethodLabel)}${
                   order.paid_at ? ` pada ${formatDateID(order.paid_at, true)}` : ""
                 }`
@@ -184,7 +227,7 @@ const CKB_NOTA = (() => {
         </div>
 
         ${
-          bankHtml || qrisHtml
+          !isGaransi && (bankHtml || qrisHtml)
             ? `<div class="nota-pay-info-grid">${bankHtml}${qrisHtml}</div>`
             : ""
         }
@@ -254,22 +297,23 @@ const CKB_NOTA = (() => {
   async function generatePngBlob(order, settings) {
     const biz = settings.business || CKB_CONFIG.DEFAULT_SETTINGS.business;
     const isPickup = order.order_type === "pickup";
+    const isGaransi = Boolean(order.is_warranty_order);
     const logoImg = await loadImage("assets/logo.png");
-    const qrisImg = biz.qrisImage ? await loadImage(biz.qrisImage) : null;
+    const qrisImg = !isGaransi && biz.qrisImage ? await loadImage(biz.qrisImage) : null;
 
     const W = 900;
     const pad = 44;
     const innerW = W - pad * 2;
-    const items = order.is_measured && order.items ? order.items : [];
-    const bankCount = (biz.bankAccounts || []).length;
+    const items = order.items || [];
+    const bankCount = isGaransi ? 0 : (biz.bankAccounts || []).length;
 
     // Estimate canvas height generously then trim/fit cleanly
     const estHeight =
-      520 +
+      580 +
       Math.max(1, items.length) * 68 +
-      (order.is_measured ? 175 : 40) +
+      (order.is_measured || isGaransi ? 205 : 40) +
       (bankCount > 0 || qrisImg ? 155 : 0) +
-      230;
+      240;
 
     const canvas = document.createElement("canvas");
     const scale = 2;
@@ -316,11 +360,11 @@ const CKB_NOTA = (() => {
     ctx.fillText(biz.address, tx, 122);
     ctx.fillText(`WhatsApp: ${biz.phoneDisplay}`, tx, 144);
 
-    // Right badge: NOTA DIGITAL
+    // Right badge: NOTA DIGITAL / GARANSI
     ctx.textAlign = "right";
-    ctx.fillStyle = "#38bdf8";
+    ctx.fillStyle = isGaransi ? "#d8b4fe" : "#38bdf8";
     ctx.font = "700 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-    ctx.fillText("NOTA DIGITAL", W - pad, 66);
+    ctx.fillText(isGaransi ? "GARANSI CUCI ULANG" : "NOTA DIGITAL", W - pad, 66);
     ctx.fillStyle = "#ffffff";
     ctx.font = "700 22px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.fillText(order.order_number, W - pad, 96);
@@ -331,6 +375,21 @@ const CKB_NOTA = (() => {
     ctx.textAlign = "left";
 
     let y = 204;
+
+    if (isGaransi) {
+      roundRect(ctx, pad, y, innerW, 56, 12);
+      ctx.fillStyle = "#ede9fe";
+      ctx.fill();
+      ctx.strokeStyle = "#c4b5fd";
+      ctx.stroke();
+      ctx.fillStyle = "#5b21b6";
+      ctx.font = "700 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      const refTxt = order.warranty_ref_order ? ` • Ref. Nota: ${order.warranty_ref_order}` : "";
+      ctx.fillText(`KLAIM GARANSI BERSIH — CUCI ULANG GRATIS (Rp 0)${refTxt}`, pad + 16, y + 24);
+      ctx.font = "400 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.fillText(`Keluhan: ${order.warranty_reason || "Pencucian ulang garansi bersih"}`, pad + 16, y + 44);
+      y += 72;
+    }
 
     // Customer & Info cards
     const colW = (innerW - 20) / 2;
@@ -362,7 +421,7 @@ const CKB_NOTA = (() => {
     const rx = pad + colW + 38;
     ctx.fillStyle = "#155eef";
     ctx.font = "700 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-    ctx.fillText("DETAIL PESANAN", rx, y + 24);
+    ctx.fillText(`DETAIL PESANAN • TAG ${getShortTagCode(order)}`, rx, y + 24);
     ctx.fillStyle = "#465d7a";
     ctx.font = "500 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
     ctx.fillText(`Skema: ${isPickup ? "Antar-Jemput" : "Datang Langsung"}`, rx, y + 48);
@@ -413,9 +472,9 @@ const CKB_NOTA = (() => {
         ctx.fillText(subText.slice(0, 74), pad + 56, y + 44);
 
         ctx.textAlign = "right";
-        ctx.fillStyle = "#07172e";
+        ctx.fillStyle = isGaransi ? "#6d28d9" : "#07172e";
         ctx.font = "700 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-        ctx.fillText(formatRupiah(it.subtotal), W - pad - 16, y + 32);
+        ctx.fillText(isGaransi ? "GRATIS" : formatRupiah(it.subtotal), W - pad - 16, y + 32);
         ctx.textAlign = "left";
 
         ctx.strokeStyle = "#e2e8f0";
@@ -440,12 +499,25 @@ const CKB_NOTA = (() => {
     }
 
     // Totals block
-    if (order.is_measured) {
+    if (isGaransi) {
+      y += 14;
+      roundRect(ctx, W - pad - 390, y - 6, 390, 46, 10);
+      ctx.fillStyle = "#6d28d9";
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.fillText("TOTAL BAYAR", W - pad - 370, y + 23);
+      ctx.textAlign = "right";
+      ctx.font = "800 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.fillText("Rp 0 (GRATIS)", W - pad - 18, y + 24);
+      ctx.textAlign = "left";
+      y += 58;
+    } else if (order.is_measured) {
       y += 14;
       const drawTot = (label, val, color = "#334155") => {
         ctx.fillStyle = color;
         ctx.font = "500 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-        ctx.fillText(label, W - pad - 360, y);
+        ctx.fillText(label, W - pad - 380, y);
         ctx.textAlign = "right";
         ctx.font = "600 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
         ctx.fillText(val, W - pad - 12, y);
@@ -457,7 +529,13 @@ const CKB_NOTA = (() => {
       if (order.discount_gmaps && order.discount_gmaps_amount > 0) {
         drawTot("Diskon Review GMaps (10%)", "-" + formatRupiah(order.discount_gmaps_amount), "#059669");
       }
-      if (order.discount_manual > 0) {
+      if (order.discount_percent > 0 && order.discount_percent_amount > 0) {
+        const lbl = order.discount_label || "Diskon Khusus";
+        drawTot(`${lbl} (${order.discount_percent}%)`, "-" + formatRupiah(order.discount_percent_amount), "#059669");
+      }
+      if (order.discount_nominal > 0) {
+        drawTot("Diskon Tambahan", "-" + formatRupiah(order.discount_nominal), "#059669");
+      } else if (!order.discount_percent && order.discount_manual > 0) {
         drawTot("Diskon Tambahan", "-" + formatRupiah(order.discount_manual), "#059669");
       }
       if (isPickup) {
@@ -468,12 +546,12 @@ const CKB_NOTA = (() => {
       }
 
       y += 4;
-      roundRect(ctx, W - pad - 376, y - 6, 376, 46, 10);
+      roundRect(ctx, W - pad - 390, y - 6, 390, 46, 10);
       ctx.fillStyle = "#155eef";
       ctx.fill();
       ctx.fillStyle = "#ffffff";
       ctx.font = "700 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-      ctx.fillText("TOTAL BAYAR", W - pad - 356, y + 23);
+      ctx.fillText("TOTAL BAYAR", W - pad - 370, y + 23);
       ctx.textAlign = "right";
       ctx.font = "800 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
       ctx.fillText(formatRupiah(order.total), W - pad - 18, y + 24);
@@ -484,15 +562,17 @@ const CKB_NOTA = (() => {
     }
 
     // Payment Status Banner
-    const isPaid = order.payment_status === "paid";
+    const isPaid = isGaransi || order.payment_status === "paid";
     roundRect(ctx, pad, y, innerW, 44, 10);
-    ctx.fillStyle = isPaid ? "#ecfdf5" : "#fff7ed";
+    ctx.fillStyle = isGaransi ? "#ede9fe" : isPaid ? "#ecfdf5" : "#fff7ed";
     ctx.fill();
-    ctx.strokeStyle = isPaid ? "#a7f3d0" : "#fed7aa";
+    ctx.strokeStyle = isGaransi ? "#c4b5fd" : isPaid ? "#a7f3d0" : "#fed7aa";
     ctx.stroke();
-    ctx.fillStyle = isPaid ? "#065f46" : "#9a3412";
+    ctx.fillStyle = isGaransi ? "#5b21b6" : isPaid ? "#065f46" : "#9a3412";
     ctx.font = "700 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-    const payLabel = isPaid
+    const payLabel = isGaransi
+      ? "GRATIS — GARANSI BERSIH (Pencucian ulang & antar-jemput tanpa biaya tambahan)"
+      : isPaid
       ? `LUNAS — Pembayaran diterima via ${(order.payment_method || "").toUpperCase()}`
       : `BELUM BAYAR — Bayar penuh saat karpet ${isPickup ? "diantar" : "diambil"} (Cash / Transfer / QRIS)`;
     ctx.fillText(payLabel, pad + 16, y + 27);

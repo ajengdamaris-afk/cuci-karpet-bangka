@@ -242,86 +242,219 @@ function calcOrderDuration(order, slaDays = 7) {
 function buildWALink(phone, message) {
   const wa = normalizePhoneWA(phone);
   if (!wa) return "#";
-  return `https://wa.me/${wa}?text=${encodeURIComponent(message)}`;
+  // api.whatsapp.com/send avoids wa.me double-redirect UTF-8 issues on Windows/Mac PC
+  return `https://api.whatsapp.com/send?phone=${wa}&text=${encodeURIComponent(message)}`;
 }
 
+function getShortTagCode(order) {
+  const num = String(order?.order_number || "");
+  const isGaransi = Boolean(order?.is_warranty_order) || num.startsWith("GRN-");
+  const m = num.match(/^(?:CKB|GRN)-\d{4}\d{2}(\d{2})-(\d+)$/i);
+  if (m) {
+    const day = m[1];
+    const seq = String(parseInt(m[2], 10)).padStart(2, "0");
+    return `${isGaransi ? "G" : ""}${day}-${seq}`;
+  }
+  const fallback = num.replace(/[^A-Z0-9]/gi, "").slice(-4) || "0001";
+  return `${isGaransi ? "G" : ""}${fallback}`;
+}
+
+function getShortCustomerName(fullName) {
+  let clean = String(fullName || "")
+    .trim()
+    .replace(/^(ibu|bpk\.?|bapak|pak|bu|kakak|kak|mas|mbak|mba|bang|om|tante|sdr\.?|sdri\.?|pengurus)\s+/i, "")
+    .trim();
+  if (!clean) clean = String(fullName || "PELANGGAN").trim();
+  const words = clean.split(/\s+/);
+  const keepTwo = /^(mushola|musala|masjid|toko|kantor|hotel|klinik|rs|ruko|yayasan|pt|cv|pondok)$/i.test(words[0]);
+  const picked = keepTwo && words.length > 1 ? `${words[0]} ${words[1]}` : words[0];
+  return picked.toUpperCase().slice(0, 18);
+}
+
+function getCarpetTags(order) {
+  const tagCode = getShortTagCode(order);
+  const shortName = getShortCustomerName(order.customer_name);
+  const isGaransi = Boolean(order.is_warranty_order);
+  const isPickup = order.order_type === "pickup";
+
+  const tieColor = isGaransi
+    ? { name: "UNGU / MERAH", hex: "#7c3aed", bg: "#ede9fe", label: "Garansi Cuci Ulang" }
+    : isPickup
+    ? { name: "BIRU", hex: "#155eef", bg: "#dbeafe", label: "Antar-Jemput" }
+    : { name: "HIJAU", hex: "#059669", bg: "#d1fae5", label: "Datang Langsung" };
+
+  const expanded = [];
+  if (order.items && order.items.length > 0) {
+    order.items.forEach((it) => {
+      const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+      const sizeText =
+        it.mode === "sqm"
+          ? `${it.length}×${it.width}m (${Number(it.area).toFixed(2)}m²)`
+          : "Ukuran Standar";
+      for (let q = 0; q < qty; q++) {
+        expanded.push({
+          itemName: it.name,
+          sizeText,
+          note: it.note || "",
+        });
+      }
+    });
+  } else {
+    const est = Math.max(1, parseInt(order.estimated_carpet_count, 10) || 1);
+    for (let i = 0; i < est; i++) {
+      expanded.push({
+        itemName: "Karpet (Menunggu Ukur)",
+        sizeText: "-",
+        note: "",
+      });
+    }
+  }
+
+  const total = expanded.length;
+  return expanded.map((entry, idx) => {
+    const pieceLabel = `${idx + 1}/${total}`;
+    return {
+      tagCode,
+      shortName,
+      pieceLabel,
+      totalPieces: total,
+      fullTag: `${tagCode} (${pieceLabel}) - ${shortName}`,
+      itemName: entry.itemName,
+      sizeText: entry.sizeText,
+      note: entry.note,
+      tieColor,
+    };
+  });
+}
+
+// Clean plain-text WhatsApp templates (zero 4-byte emojis so PC WhatsApp Web/Desktop never shows broken boxes!)
 const WA_TEMPLATES = {
   kurirJemput(order, biz) {
     const jam = order.pickup_time ? ` pukul ${order.pickup_time}` : "";
     const tgl = order.pickup_date ? ` (${formatDateID(order.pickup_date)})` : "";
+    const isGaransi = Boolean(order.is_warranty_order);
+    const tagCode = getShortTagCode(order);
     return (
-      `Halo Kak ${order.customer_name} 👋\n` +
+      `Halo Kak ${order.customer_name},\n` +
       `Saya kurir dari *${biz.name}*.\n\n` +
-      `Izin konfirmasi penjemputan karpet${tgl}${jam} ke alamat:\n` +
-      `📍 ${order.customer_address || "-"}\n` +
-      (order.customer_landmark ? `Patokan: ${order.customer_landmark}\n` : "") +
-      `\nApakah sudah bisa kami meluncur sekarang, Kak? Terima kasih 🙏`
+      (isGaransi
+        ? `Izin konfirmasi penjemputan *Cuci Ulang Garansi Bersih (GRATIS)*${tgl}${jam}` +
+          (order.warranty_reason ? ` untuk keluhan _"${order.warranty_reason}"_` : "") +
+          `:\n`
+        : `Izin konfirmasi penjemputan karpet${tgl}${jam}:\n`) +
+      `- Kode Tag: *${tagCode}*\n` +
+      `- Alamat: ${order.customer_address || "-"}\n` +
+      (order.customer_landmark ? `- Patokan: ${order.customer_landmark}\n` : "") +
+      `\nApakah sudah bisa kami meluncur sekarang, Kak? Terima kasih.`
     );
   },
 
   kurirAntar(order, biz) {
     const jam = order.delivery_time ? ` pukul ${order.delivery_time}` : "";
-    const tagihan =
-      order.payment_status === "paid"
-        ? "✅ Status Pembayaran: *LUNAS*"
-        : `💳 Total Tagihan: *${formatRupiah(order.total)}* (bayar saat diantar — bisa Cash / Transfer / QRIS)`;
+    const isGaransi = Boolean(order.is_warranty_order);
+    const tagCode = getShortTagCode(order);
+    const tagihan = isGaransi
+      ? "- Status: *GARANSI CUCI ULANG - GRATIS (Rp 0)*"
+      : order.payment_status === "paid"
+      ? "- Status Pembayaran: *LUNAS*"
+      : `- Total Tagihan: *${formatRupiah(order.total)}* (bayar saat diantar - Cash / Transfer / QRIS)`;
     return (
-      `Halo Kak ${order.customer_name} 👋\n` +
+      `Halo Kak ${order.customer_name},\n` +
       `Saya kurir dari *${biz.name}*.\n\n` +
-      `Kabar baik! Karpet Kakak (*Nota ${order.order_number}*) sudah selesai dicuci, bersih, wangi, dan siap kami antar hari ini${jam}.\n\n` +
+      (isGaransi
+        ? `Kabar baik! Karpet Kakak (Kode *${tagCode}* / *${order.order_number}*) sudah selesai kami *cuci ulang (Garansi Bersih)*, kini bersih, segar, dan siap kami antar hari ini${jam}.\n\n`
+        : `Kabar baik! Karpet Kakak (Kode *${tagCode}* / Nota *${order.order_number}*) sudah selesai dicuci, bersih, wangi, dan siap kami antar hari ini${jam}.\n\n`) +
       `${tagihan}\n` +
-      `📍 Alamat: ${order.customer_address || "-"}\n\n` +
-      `Apakah ada orang di rumah sekarang agar bisa kami antar, Kak? Terima kasih 🙏`
+      `- Alamat: ${order.customer_address || "-"}\n\n` +
+      `Apakah ada orang di rumah sekarang agar bisa kami antar, Kak? Terima kasih.`
     );
   },
 
   siapDiambil(order, biz) {
-    const tagihan =
-      order.payment_status === "paid"
-        ? "✅ Status Pembayaran: *LUNAS*"
-        : `💳 Total Tagihan: *${formatRupiah(order.total)}* (bisa Cash / Transfer / QRIS saat pengambilan)`;
+    const isGaransi = Boolean(order.is_warranty_order);
+    const tagCode = getShortTagCode(order);
+    const tagihan = isGaransi
+      ? "- Status: *GARANSI CUCI ULANG - GRATIS (Rp 0)*"
+      : order.payment_status === "paid"
+      ? "- Status Pembayaran: *LUNAS*"
+      : `- Total Tagihan: *${formatRupiah(order.total)}* (bisa Cash / Transfer / QRIS saat pengambilan)`;
     return (
-      `Halo Kak ${order.customer_name} 👋\n` +
+      `Halo Kak ${order.customer_name},\n` +
       `Kabar baik dari *${biz.name}*!\n\n` +
-      `Karpet Kakak dengan nomor nota *${order.order_number}* sudah *SELESAI*, bersih, kering sempurna, dan wangi — *sudah bisa diambil* di tempat kami:\n\n` +
-      `📍 ${biz.address}\n` +
+      (isGaransi
+        ? `Karpet Kakak (Kode *${tagCode}* / *${order.order_number}*) sudah selesai kami *cuci ulang (Garansi Bersih)*, kering sempurna, segar, dan *sudah bisa diambil gratis* di tempat kami:\n\n`
+        : `Karpet Kakak dengan kode *${tagCode}* (Nota *${order.order_number}*) sudah *SELESAI*, bersih, kering sempurna, dan wangi - *sudah bisa diambil* di tempat kami:\n\n`) +
+      `- Lokasi: ${biz.address}\n` +
       `${tagihan}\n\n` +
-      `Ditunggu kedatangannya ya Kak. Jika ada kendala atau butuh bantuan, langsung balas pesan ini. Terima kasih 🙏✨`
+      `Ditunggu kedatangannya ya Kak. Jika ada kendala atau butuh bantuan, langsung balas pesan ini. Terima kasih.`
     );
   },
 
   notaDigital(order, biz) {
+    const isGaransi = Boolean(order.is_warranty_order);
+    const tagCode = getShortTagCode(order);
     const lines = [
-      `*NOTA DIGITAL — ${biz.name.toUpperCase()}*`,
+      isGaransi
+        ? `*NOTA GARANSI CUCI ULANG (GRATIS) - ${biz.name.toUpperCase()}*`
+        : `*NOTA DIGITAL - ${biz.name.toUpperCase()}*`,
       `_${biz.tagline}_`,
-      `📍 ${biz.address}`,
-      `📱 WA: ${biz.phoneDisplay} | ${biz.social}`,
-      `────────────────────────`,
+      `Alamat: ${biz.address}`,
+      `WA: ${biz.phoneDisplay} | ${biz.social}`,
+      `--------------------------------`,
+      `Kode Tag : *${tagCode}*`,
       `No. Nota : *${order.order_number}*`,
       `Tanggal  : ${formatDateID(order.received_at || order.created_at)}`,
       `Est. Selesai : *${formatDateID(order.due_date)}* (${biz.slaDays || 7} hari)`,
       `Layanan  : ${order.order_type === "pickup" ? "Antar-Jemput" : "Antar Sendiri ke Lokasi"}`,
       `Pelanggan: *${order.customer_name}*`,
-      `────────────────────────`,
-      `*Rincian Karpet:*`,
     ];
 
-    if (order.is_measured && order.items && order.items.length > 0) {
+    if (isGaransi) {
+      if (order.warranty_ref_order) lines.push(`Ref. Nota Asal : ${order.warranty_ref_order}`);
+      if (order.warranty_reason) lines.push(`Keluhan/Alasan : _${order.warranty_reason}_`);
+    }
+
+    lines.push(`--------------------------------`);
+    lines.push(`*Rincian Karpet:*`);
+
+    if (order.items && order.items.length > 0) {
       order.items.forEach((it, idx) => {
         const spec =
           it.mode === "sqm"
-            ? `${it.length}m × ${it.width}m (${Number(it.area).toFixed(2)} m²)${it.qty > 1 ? ` × ${it.qty} pcs` : ""}`
+            ? `${it.length}m x ${it.width}m (${Number(it.area).toFixed(2)} m2)${it.qty > 1 ? ` x ${it.qty} pcs` : ""}`
             : `${it.qty} pcs`;
         lines.push(`${idx + 1}. ${it.name}`);
-        lines.push(`   ${spec} = *${formatRupiah(it.subtotal)}*`);
+        lines.push(
+          isGaransi
+            ? `   ${spec} = *GRATIS (Garansi)*`
+            : `   ${spec} = *${formatRupiah(it.subtotal)}*`
+        );
         if (it.note) lines.push(`   Catatan: ${it.note}`);
       });
-      lines.push(`────────────────────────`);
+    } else {
+      lines.push(`- Estimasi ${order.estimated_carpet_count || 1} karpet`);
+      if (!isGaransi) {
+        lines.push(`- _Harga akan diinformasikan setelah karpet diukur di workshop._`);
+      }
+    }
+
+    if (isGaransi) {
+      lines.push(`--------------------------------`);
+      lines.push(`*TOTAL BAYAR : Rp 0 (GRATIS - GARANSI BERSIH)*`);
+      lines.push(`Status : *KLAIM GARANSI CUCI ULANG (TANPA BIAYA)*`);
+    } else if (order.is_measured && order.items && order.items.length > 0) {
+      lines.push(`--------------------------------`);
       lines.push(`Subtotal : ${formatRupiah(order.subtotal)}`);
       if (order.discount_gmaps && order.discount_gmaps_amount > 0) {
         lines.push(`Diskon Review GMaps (10%) : -${formatRupiah(order.discount_gmaps_amount)}`);
       }
-      if (order.discount_manual > 0) {
+      if (order.discount_percent > 0 && order.discount_percent_amount > 0) {
+        const lbl = order.discount_label || "Diskon Khusus";
+        lines.push(`${lbl} (${order.discount_percent}%) : -${formatRupiah(order.discount_percent_amount)}`);
+      }
+      if (order.discount_nominal > 0) {
+        lines.push(`Diskon Tambahan : -${formatRupiah(order.discount_nominal)}`);
+      } else if (!order.discount_percent && order.discount_manual > 0) {
         lines.push(`Diskon Tambahan : -${formatRupiah(order.discount_manual)}`);
       }
       if (order.order_type === "pickup") {
@@ -332,37 +465,38 @@ const WA_TEMPLATES = {
         );
       }
       lines.push(`*TOTAL BAYAR : ${formatRupiah(order.total)}*`);
+      lines.push(`--------------------------------`);
+      if (order.payment_status === "paid") {
+        const mLabel =
+          (CKB_CONFIG.PAYMENT_METHODS.find((m) => m.key === order.payment_method) || {}).label ||
+          order.payment_method;
+        lines.push(`Status Bayar : *LUNAS* (${mLabel})`);
+      } else {
+        lines.push(
+          `Status Bayar : *BELUM BAYAR* (${
+            order.order_type === "pickup" ? "Bayar penuh saat karpet diantar" : "Bayar penuh saat karpet diambil"
+          } - Cash / Transfer / QRIS)`
+        );
+      }
+
+      if (biz.bankAccounts && biz.bankAccounts.length > 0) {
+        lines.push(``);
+        lines.push(`*Info Rekening Transfer:*`);
+        biz.bankAccounts.forEach((acc) => {
+          lines.push(`- ${acc.bank}: ${acc.number} a.n. ${acc.holder}`);
+        });
+      }
     } else {
-      lines.push(`• Estimasi ${order.estimated_carpet_count || 1} karpet`);
-      lines.push(`• _Harga akan diinformasikan setelah karpet diukur di workshop._`);
+      lines.push(`--------------------------------`);
+      lines.push(`Status Bayar : *BELUM BAYAR* (Menunggu pengukuran)`);
     }
 
-    lines.push(`────────────────────────`);
-    if (order.payment_status === "paid") {
-      const mLabel =
-        (CKB_CONFIG.PAYMENT_METHODS.find((m) => m.key === order.payment_method) || {}).label ||
-        order.payment_method;
-      lines.push(`Status Bayar : ✅ *LUNAS* (${mLabel})`);
-    } else {
-      lines.push(
-        `Status Bayar : ⏳ *BELUM BAYAR* (${
-          order.order_type === "pickup" ? "Bayar penuh saat karpet diantar" : "Bayar penuh saat karpet diambil"
-        } — Cash / Transfer / QRIS)`
-      );
+    lines.push(`--------------------------------`);
+    lines.push(`[GARANSI] ${biz.warrantyText}`);
+    if (!isGaransi) {
+      lines.push(`[PROMO] ${biz.reviewPromoText}`);
     }
-
-    if (biz.bankAccounts && biz.bankAccounts.length > 0) {
-      lines.push(``);
-      lines.push(`*Info Rekening Transfer:*`);
-      biz.bankAccounts.forEach((acc) => {
-        lines.push(`• ${acc.bank}: ${acc.number} a.n. ${acc.holder}`);
-      });
-    }
-
-    lines.push(`────────────────────────`);
-    lines.push(`🛡️ ${biz.warrantyText}`);
-    lines.push(`⭐ ${biz.reviewPromoText}`);
-    lines.push(`\nTerima kasih telah mempercayakan karpet Anda kepada *${biz.name}*! 🙏`);
+    lines.push(`\nTerima kasih telah mempercayakan karpet Anda kepada *${biz.name}*!`);
 
     return lines.join("\n");
   },

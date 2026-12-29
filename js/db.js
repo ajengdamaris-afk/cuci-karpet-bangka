@@ -55,6 +55,92 @@ const CKB_DB = (() => {
     }
   }
 
+  const ORDER_DB_COLUMNS = [
+    "id",
+    "order_number",
+    "customer_id",
+    "customer_name",
+    "customer_phone",
+    "customer_address",
+    "customer_landmark",
+    "shareloc_url",
+    "area",
+    "order_type",
+    "status",
+    "estimated_carpet_count",
+    "pickup_date",
+    "pickup_time",
+    "delivery_date",
+    "delivery_time",
+    "received_at",
+    "due_date",
+    "completed_at",
+    "items",
+    "photos",
+    "is_measured",
+    "subtotal",
+    "discount_gmaps",
+    "discount_gmaps_amount",
+    "discount_manual",
+    "delivery_fee",
+    "total",
+    "payment_status",
+    "payment_method",
+    "paid_amount",
+    "paid_at",
+    "notes",
+    "warranty_count",
+    "warranty_notes",
+    "pickup_notified_at",
+    "ready_notified_at",
+    "status_history",
+    "created_at",
+    "updated_at",
+  ];
+
+  // Unpacks extended metadata (mushola/percent discount & free warranty claim) safely
+  // from status_history so existing Supabase & SQLite schemas require zero migrations!
+  function hydrateOrderMeta(rawOrder) {
+    const o = { ...rawOrder };
+    const hist = Array.isArray(o.status_history) ? o.status_history : [];
+    const metaEntry = hist.find((h) => h && h.status === "__meta");
+    const m = metaEntry?.meta || {};
+    o.discount_percent = Number(o.discount_percent ?? m.discount_percent ?? 0) || 0;
+    o.discount_percent_amount = Number(o.discount_percent_amount ?? m.discount_percent_amount ?? 0) || 0;
+    o.discount_label = String(o.discount_label ?? m.discount_label ?? "");
+    o.discount_nominal = Number(
+      o.discount_nominal ??
+        m.discount_nominal ??
+        (o.discount_percent > 0 ? 0 : Number(o.discount_manual) || 0)
+    ) || 0;
+    o.is_warranty_order = Boolean(o.is_warranty_order ?? m.is_warranty_order ?? (o.payment_status === "warranty_free"));
+    o.warranty_ref_order = String(o.warranty_ref_order ?? m.warranty_ref_order ?? "");
+    o.warranty_reason = String(o.warranty_reason ?? m.warranty_reason ?? "");
+    return o;
+  }
+
+  function packOrderForDb(order) {
+    const hist = (Array.isArray(order.status_history) ? order.status_history : []).filter(
+      (h) => !h || h.status !== "__meta"
+    );
+    const metaObj = {
+      discount_percent: Number(order.discount_percent) || 0,
+      discount_percent_amount: Number(order.discount_percent_amount) || 0,
+      discount_label: String(order.discount_label || ""),
+      discount_nominal: Number(order.discount_nominal) || 0,
+      is_warranty_order: Boolean(order.is_warranty_order),
+      warranty_ref_order: String(order.warranty_ref_order || ""),
+      warranty_reason: String(order.warranty_reason || ""),
+    };
+    const packedHist = [...hist, { status: "__meta", at: order.updated_at || new Date().toISOString(), meta: metaObj }];
+    const dbRow = {};
+    for (const col of ORDER_DB_COLUMNS) {
+      if (col === "status_history") dbRow[col] = packedHist;
+      else if (order[col] !== undefined) dbRow[col] = order[col];
+    }
+    return dbRow;
+  }
+
   function mergeSettings(rawSettings) {
     const def = structuredClone(CKB_CONFIG.DEFAULT_SETTINGS);
     if (!rawSettings) return def;
@@ -138,7 +224,7 @@ const CKB_DB = (() => {
         state = {
           settings: mergeSettings(settingsMap),
           customers: custRows || [],
-          orders: ordRows || [],
+          orders: (ordRows || []).map(hydrateOrderMeta),
         };
         mode = "supabase";
         cacheToLocal();
@@ -156,7 +242,7 @@ const CKB_DB = (() => {
         state = {
           settings: mergeSettings(data.settings),
           customers: data.customers || [],
-          orders: data.orders || [],
+          orders: (data.orders || []).map(hydrateOrderMeta),
         };
         mode = "sqlite";
         cacheToLocal();
@@ -175,7 +261,7 @@ const CKB_DB = (() => {
         state = {
           settings: mergeSettings(parsed.settings),
           customers: parsed.customers || [],
-          orders: parsed.orders || [],
+          orders: (parsed.orders || []).map(hydrateOrderMeta),
         };
         return state;
       }
@@ -263,7 +349,7 @@ const CKB_DB = (() => {
   // ---- CRUD: Orders ----
   async function saveOrder(order) {
     const ts = new Date().toISOString();
-    const record = {
+    const record = hydrateOrderMeta({
       ...order,
       id: order.id || "ord-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
       customer_phone: normalizePhoneWA(order.customer_phone),
@@ -272,15 +358,17 @@ const CKB_DB = (() => {
       status_history: Array.isArray(order.status_history) ? order.status_history : [],
       created_at: order.created_at || ts,
       updated_at: ts,
-    };
+    });
+
+    const dbPayload = packOrderForDb(record);
 
     if (mode === "supabase") {
-      await sbFetch("ckb_orders", "POST", [record]);
+      await sbFetch("ckb_orders", "POST", [dbPayload]);
     } else if (mode === "sqlite") {
       const resp = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(record),
+        body: JSON.stringify(dbPayload),
       });
       if (!resp.ok) throw new Error("Gagal menyimpan pesanan");
     }
@@ -341,7 +429,7 @@ const CKB_DB = (() => {
       await sbFetch("ckb_customers", "POST", state.customers);
     }
     if (state.orders.length > 0) {
-      await sbFetch("ckb_orders", "POST", state.orders);
+      await sbFetch("ckb_orders", "POST", state.orders.map(packOrderForDb));
     }
     mode = "supabase";
     return true;
@@ -387,9 +475,9 @@ const CKB_DB = (() => {
     return state;
   }
 
-  function generateOrderNumber() {
+  function generateOrderNumber(codePrefix = "CKB") {
     const today = todayStr(0).replace(/-/g, "");
-    const prefix = `CKB-${today}-`;
+    const prefix = `${codePrefix}-${today}-`;
     const nums = state.orders
       .filter((o) => String(o.order_number || "").startsWith(prefix))
       .map((o) => parseInt(o.order_number.slice(prefix.length), 10) || 0);

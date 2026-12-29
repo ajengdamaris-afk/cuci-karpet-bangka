@@ -105,10 +105,34 @@ const App = (() => {
     activeOrderDraft = null;
   }
 
-  function calcItemsPricing(items, area, orderType, discountGmaps, discountManual, settings, manualFeeOverride = null) {
+  function calcItemsPricing(
+    items,
+    area,
+    orderType,
+    discountGmaps,
+    discountManual,
+    settings,
+    manualFeeOverride = null,
+    opts = {}
+  ) {
+    const isWarranty = Boolean(opts.isWarrantyOrder);
+    if (isWarranty) {
+      return {
+        subtotal: 0,
+        discGmapsAmt: 0,
+        discPctAmt: 0,
+        discNominalAmt: 0,
+        discManualAmt: 0,
+        deliveryFee: 0,
+        total: 0,
+      };
+    }
     const subtotal = (items || []).reduce((sum, it) => sum + (Number(it.subtotal) || 0), 0);
     const discGmapsAmt = discountGmaps ? Math.round(subtotal * 0.1) : 0;
-    const discManualAmt = Math.max(0, Number(discountManual) || 0);
+    const discPct = Math.min(100, Math.max(0, Number(opts.discountPercent) || 0));
+    const discPctAmt = discPct > 0 ? Math.round(subtotal * (discPct / 100)) : 0;
+    const discNominalAmt = Math.max(0, Number(opts.discountNominal ?? discountManual) || 0);
+    const discManualAmt = discPctAmt + discNominalAmt;
     let deliveryFee = 0;
 
     if (orderType === "pickup") {
@@ -124,7 +148,7 @@ const App = (() => {
     }
 
     const total = Math.max(0, subtotal - discGmapsAmt - discManualAmt + deliveryFee);
-    return { subtotal, discGmapsAmt, discManualAmt, deliveryFee, total };
+    return { subtotal, discGmapsAmt, discPctAmt, discNominalAmt, discManualAmt, deliveryFee, total };
   }
 
   // ==================== PIN SECURITY GATE ====================
@@ -320,7 +344,9 @@ const App = (() => {
     );
     const omzetBulan = monthPaid.reduce((s, o) => s + (Number(o.total) || 0), 0);
 
-    const unpaidMeasured = orders.filter((o) => o.is_measured && o.payment_status !== "paid");
+    const unpaidMeasured = orders.filter(
+      (o) => !o.is_warranty_order && o.is_measured && o.payment_status !== "paid"
+    );
     const totalUnpaid = unpaidMeasured.reduce((s, o) => s + (Number(o.total) || 0), 0);
 
     const dropoffReadyToNotify = orders.filter(
@@ -433,11 +459,13 @@ const App = (() => {
                         return `
                         <div class="sla-item sla-item--${sla.level}" data-open-order="${esc(o.id)}">
                           <div class="sla-top">
-                            <div>
+                            <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                              <span class="tag-code-pill ${o.is_warranty_order ? "tag-code-pill--garansi" : ""}">🏷️ ${esc(getShortTagCode(o))}</span>
                               <strong>${esc(o.customer_name)}</strong>
-                              <span class="mono" style="font-size:12px; color:var(--ink-500); margin-left:6px;">${esc(o.order_number)}</span>
+                              <span class="mono" style="font-size:11.5px; color:var(--ink-500);">${esc(o.order_number)}</span>
                             </div>
                             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                              ${o.is_warranty_order ? `<span class="badge badge--purple">🛡️ Garansi Gratis</span>` : ""}
                               <span class="type-pill type-pill--${o.order_type}">
                                 ${o.order_type === "pickup" ? "🚚 Antar-Jemput" : "🏠 Datang Langsung"}
                               </span>
@@ -457,7 +485,13 @@ const App = (() => {
                             }">${esc(sla.label)}</span>
                             <span>
                               📷 ${(o.photos || []).length} foto •
-                              ${o.is_measured ? `<strong>${formatRupiah(o.total)}</strong>` : `<span style="color:var(--amber-600); font-weight:700;">Belum diukur</span>`}
+                              ${
+                                o.is_warranty_order
+                                  ? `<strong style="color:var(--purple-600);">GRATIS (Garansi)</strong>`
+                                  : o.is_measured
+                                  ? `<strong>${formatRupiah(o.total)}</strong>`
+                                  : `<span style="color:var(--amber-600); font-weight:700;">Belum diukur</span>`
+                              }
                             </span>
                           </div>
                         </div>
@@ -555,16 +589,19 @@ const App = (() => {
 
     const filtered = orders.filter((o) => {
       if (q) {
-        const hay = `${o.order_number} ${o.customer_name} ${o.customer_phone} ${o.customer_address}`.toLowerCase();
+        const tagCode = getShortTagCode(o);
+        const tagCompact = tagCode.replace(/-/g, "");
+        const shortName = getShortCustomerName(o.customer_name);
+        const hay = `${tagCode} ${tagCompact} ${shortName} ${o.order_number} ${o.customer_name} ${o.customer_phone} ${o.customer_address}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (filters.orderChip === "active") return o.status !== "selesai";
       if (filters.orderChip === "pickup") return o.order_type === "pickup";
       if (filters.orderChip === "dropoff") return o.order_type === "dropoff";
-      if (filters.orderChip === "unmeasured") return !o.is_measured && o.status !== "selesai";
+      if (filters.orderChip === "unmeasured") return !o.is_warranty_order && !o.is_measured && o.status !== "selesai";
       if (filters.orderChip === "siap_diambil") return o.status === "siap_diambil";
-      if (filters.orderChip === "unpaid") return o.payment_status !== "paid" && o.is_measured;
-      if (filters.orderChip === "warranty") return o.status === "garansi_cuci_ulang" || o.warranty_count > 0;
+      if (filters.orderChip === "unpaid") return !o.is_warranty_order && o.payment_status !== "paid" && o.is_measured;
+      if (filters.orderChip === "warranty") return Boolean(o.is_warranty_order) || o.status === "garansi_cuci_ulang" || o.warranty_count > 0;
       if (filters.orderChip === "done") return o.status === "selesai";
       return true;
     });
@@ -583,7 +620,7 @@ const App = (() => {
 
     container.innerHTML = `
       <div class="filter-bar">
-        <input type="search" id="order-search-input" class="search-input" placeholder="Cari no. nota, nama pelanggan, WA, atau alamat..." value="${esc(filters.orderQuery)}" />
+        <input type="search" id="order-search-input" class="search-input" placeholder="Cari kode tag (misal 29-01), nama pelanggan, no. nota, WA, atau alamat..." value="${esc(filters.orderQuery)}" />
         <div class="chip-group">
           ${chips
             .map(
@@ -607,7 +644,7 @@ const App = (() => {
               : `<table class="data-table">
                   <thead>
                     <tr>
-                      <th>No. Nota</th>
+                      <th>Kode Tag &amp; Nota</th>
                       <th>Pelanggan</th>
                       <th>Skema</th>
                       <th>Status &amp; Foto</th>
@@ -630,8 +667,11 @@ const App = (() => {
                         return `
                           <tr data-row-order="${esc(o.id)}">
                             <td>
-                              <div class="mono" style="font-weight:800; color:var(--cobalt-600);">${esc(o.order_number)}</div>
-                              <div style="font-size:11.5px; color:var(--ink-500);">${formatDateID(o.created_at)}</div>
+                              <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
+                                <span class="tag-code-pill ${o.is_warranty_order ? "tag-code-pill--garansi" : ""}">🏷️ ${esc(getShortTagCode(o))}</span>
+                              </div>
+                              <div class="mono" style="font-size:11.5px; font-weight:700; color:var(--cobalt-600);">${esc(o.order_number)}</div>
+                              <div style="font-size:11px; color:var(--ink-500);">${formatDateID(o.created_at)}</div>
                             </td>
                             <td>
                               <div style="font-weight:700;">${esc(o.customer_name)}</div>
@@ -658,7 +698,10 @@ const App = (() => {
                             <td>${slaBadge}</td>
                             <td>
                               ${
-                                o.is_measured
+                                o.is_warranty_order
+                                  ? `<div style="font-weight:800; color:var(--purple-600);">Rp 0 (GRATIS)</div>
+                                     <span class="badge badge--purple" style="margin-top:3px;">🛡️ Garansi Cuci Ulang</span>`
+                                  : o.is_measured
                                   ? `<div style="font-weight:800;">${formatRupiah(o.total)}</div>
                                      <span class="badge ${o.payment_status === "paid" ? "badge--green" : "badge--amber"}" style="margin-top:3px;">
                                        ${o.payment_status === "paid" ? "Lunas • " + (o.payment_method || "").toUpperCase() : "Belum Bayar"}
@@ -667,6 +710,7 @@ const App = (() => {
                               }
                             </td>
                             <td style="text-align:right; white-space:nowrap;">
+                              <button type="button" class="btn btn-secondary btn-sm" data-btn-tag="${esc(o.id)}" title="Lihat &amp; Cetak Tag Karpet">🏷️ Tag</button>
                               <button type="button" class="btn btn-secondary btn-sm" data-btn-nota="${esc(o.id)}">🧾 Nota</button>
                               <button type="button" class="btn btn-primary btn-sm" data-btn-detail="${esc(o.id)}">Detail</button>
                             </td>
@@ -708,6 +752,9 @@ const App = (() => {
 
     container.querySelectorAll("[data-btn-detail]").forEach((btn) => {
       btn.addEventListener("click", () => openOrderDetailModal(btn.dataset.btnDetail));
+    });
+    container.querySelectorAll("[data-btn-tag]").forEach((btn) => {
+      btn.addEventListener("click", () => openCarpetTagModal(btn.dataset.btnTag));
     });
     container.querySelectorAll("[data-btn-nota]").forEach((btn) => {
       btn.addEventListener("click", () => openNotaModal(btn.dataset.btnNota));
@@ -785,7 +832,9 @@ const App = (() => {
                   } else if (o.status === "siap_antar") {
                     nextBtn = `<button type="button" class="btn btn-success btn-full" data-courier-next="${esc(o.id)}" data-next="sedang_diantar">🚚 Mulai Antar ke Pelanggan</button>`;
                   } else if (o.status === "sedang_diantar") {
-                    nextBtn = `<button type="button" class="btn btn-success btn-full" data-courier-finish="${esc(o.id)}">💰 Selesai Diantar &amp; Catat Bayar</button>`;
+                    nextBtn = o.is_warranty_order
+                      ? `<button type="button" class="btn btn-success btn-full" data-courier-warranty-done="${esc(o.id)}">✅ Selesai Antar Garansi (Gratis)</button>`
+                      : `<button type="button" class="btn btn-success btn-full" data-courier-finish="${esc(o.id)}">💰 Selesai Diantar &amp; Catat Bayar</button>`;
                   }
 
                   return `
@@ -793,9 +842,11 @@ const App = (() => {
                       <div class="courier-top">
                         <div>
                           <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:5px;">
+                            <span class="tag-code-pill ${o.is_warranty_order ? "tag-code-pill--garansi" : ""}">🏷️ ${esc(getShortTagCode(o))}</span>
                             <span class="badge ${isJemput ? "badge--blue" : "badge--green"}">
                               ${isJemput ? "📥 JEMPUT" : "📤 ANTAR"}
                             </span>
+                            ${o.is_warranty_order ? `<span class="badge badge--purple">🛡️ GARANSI GRATIS</span>` : ""}
                             <span class="badge badge--${st.color}">${esc(st.label)}</span>
                             ${
                               o.area === "luar_pangkalpinang"
@@ -816,7 +867,9 @@ const App = (() => {
                         <strong>📍 Alamat:</strong> ${esc(o.customer_address || "-")}<br />
                         ${o.customer_landmark ? `<strong>Patokan:</strong> ${esc(o.customer_landmark)}<br />` : ""}
                         ${
-                          isJemput
+                          o.is_warranty_order
+                            ? `<strong>Garansi Cuci Ulang:</strong> <span style="color:var(--purple-600); font-weight:800;">GRATIS (Rp 0)</span>${o.warranty_reason ? ` — <em>${esc(o.warranty_reason)}</em>` : ""}`
+                            : isJemput
                             ? `<strong>Estimasi:</strong> ${o.estimated_carpet_count || 1} karpet (diukur setelah sampai workshop)`
                             : `<strong>Tagihan:</strong> ${
                                 o.payment_status === "paid"
@@ -868,7 +921,11 @@ const App = (() => {
                 </div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
                   <button type="button" class="btn btn-wa btn-sm" data-notify-pickup="${esc(o.id)}">💬 Kirim Notif WA</button>
-                  <button type="button" class="btn btn-success btn-sm" data-courier-finish="${esc(o.id)}">✅ Sudah Diambil &amp; Bayar</button>
+                  ${
+                    o.is_warranty_order
+                      ? `<button type="button" class="btn btn-success btn-sm" data-courier-warranty-done="${esc(o.id)}">✅ Selesai Diambil (Garansi)</button>`
+                      : `<button type="button" class="btn btn-success btn-sm" data-courier-finish="${esc(o.id)}">✅ Sudah Diambil &amp; Bayar</button>`
+                  }
                 </div>
               </div>
             `
@@ -902,6 +959,28 @@ const App = (() => {
 
     container.querySelectorAll("[data-courier-finish]").forEach((btn) => {
       btn.addEventListener("click", () => openQuickPaymentCompleteModal(btn.dataset.courierFinish));
+    });
+
+    container.querySelectorAll("[data-courier-warranty-done]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const orderId = btn.dataset.courierWarrantyDone;
+        const order = CKB_DB.getState().orders.find((x) => x.id === orderId);
+        if (!order) return;
+        const ts = new Date().toISOString();
+        await CKB_DB.saveOrder({
+          ...order,
+          status: "selesai",
+          completed_at: ts,
+          payment_status: "warranty_free",
+          total: 0,
+          status_history: [
+            ...(order.status_history || []),
+            { status: "selesai", at: ts, note: "Cuci Ulang Garansi selesai (GRATIS)" },
+          ],
+        });
+        toast(`Garansi ${order.order_number} selesai & diterima pelanggan! 🛡️`, "success");
+        renderCurrentView();
+      });
     });
 
     container.querySelectorAll("[data-notify-pickup]").forEach((btn) => {
@@ -1051,8 +1130,9 @@ const App = (() => {
       return true;
     });
 
-    const paidOrders = periodOrders.filter((o) => o.payment_status === "paid");
-    const unpaidOrders = periodOrders.filter((o) => o.is_measured && o.payment_status !== "paid");
+    const paidOrders = periodOrders.filter((o) => !o.is_warranty_order && o.payment_status === "paid");
+    const unpaidOrders = periodOrders.filter((o) => !o.is_warranty_order && o.is_measured && o.payment_status !== "paid");
+    const warrantyOrdersCount = periodOrders.filter((o) => o.is_warranty_order).length;
     const revenuePaid = paidOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
     const totalUnpaid = unpaidOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
 
@@ -1101,7 +1181,7 @@ const App = (() => {
         <div class="kpi-card">
           <div class="kpi-head"><span class="kpi-label">Total Pesanan</span><span class="kpi-icon kpi-icon--blue">🧾</span></div>
           <div class="kpi-value">${periodOrders.length}</div>
-          <div class="kpi-sub">${pickupCount} Antar-Jemput • ${dropoffCount} Datang Langsung</div>
+          <div class="kpi-sub">${pickupCount} Antar-Jemput • ${dropoffCount} Datang Langsung${warrantyOrdersCount > 0 ? ` • ${warrantyOrdersCount} Garansi Gratis` : ""}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-head"><span class="kpi-label">Volume Karpet</span><span class="kpi-icon kpi-icon--aqua">📐</span></div>
@@ -1791,7 +1871,12 @@ const App = (() => {
       pickup_time: "10:00",
       estimated_carpet_count: 1,
       discount_gmaps: false,
-      discount_manual: 0,
+      discount_percent: 0,
+      discount_label: "",
+      discount_nominal: 0,
+      is_warranty_order: false,
+      warranty_ref_order: "",
+      warranty_reason: "",
       notes: "",
       measureNow: false,
       photos: [],
@@ -1805,7 +1890,13 @@ const App = (() => {
     const { customers, settings } = CKB_DB.getState();
     const d = newOrderDraft;
     const isPickup = d.order_type === "pickup";
-    const pricing = calcItemsPricing(d.items, d.area, d.order_type, d.discount_gmaps, d.discount_manual, settings);
+    const isGaransi = Boolean(d.is_warranty_order);
+    const pricing = calcItemsPricing(d.items, d.area, d.order_type, d.discount_gmaps, 0, settings, null, {
+      discountPercent: d.discount_percent,
+      discountNominal: d.discount_nominal,
+      isWarrantyOrder: isGaransi,
+    });
+    const isMusholaPreset = Number(d.discount_percent) === 10 && /mushola|masjid/i.test(d.discount_label || "");
 
     openModal(
       `
@@ -1886,11 +1977,64 @@ const App = (() => {
           </div>
 
           <div class="form-group" style="justify-content:center;">
-            <label style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:13px; cursor:pointer; padding-top:16px;">
-              <input type="checkbox" id="no-disc-gmaps" ${d.discount_gmaps ? "checked" : ""} />
-              ⭐ Klaim Diskon 10% Review Google Maps
+            <label style="display:flex; align-items:center; gap:8px; font-weight:800; font-size:13px; cursor:pointer; background:#f5f3ff; color:#5b21b6; padding:10px 12px; border-radius:10px; border:1px solid #c4b5fd; margin-top:14px;">
+              <input type="checkbox" id="no-is-warranty" ${isGaransi ? "checked" : ""} />
+              🛡️ Klaim Garansi Cuci Ulang (GRATIS — Rp 0)
             </label>
           </div>
+
+          ${
+            isGaransi
+              ? `
+            <div class="form-group span-2" style="background:#f5f3ff; border:1px solid #c4b5fd; border-radius:12px; padding:12px 14px;">
+              <div style="font-weight:800; font-size:13px; color:#5b21b6; margin-bottom:8px;">🛡️ Detail Klaim Garansi Bersih — Pencucian Ulang &amp; Antar-Jemput GRATIS (Rp 0)</div>
+              <div class="chip-group" style="margin-bottom:10px;">
+                ${["Karpet masih bau", "Noda masih tersisa", "Masih terasa lembap", "Kurang wangi / kurang bersih"]
+                  .map(
+                    (r) =>
+                      `<button type="button" class="chip ${d.warranty_reason === r ? "active" : ""}" data-no-war-reason="${esc(r)}">${esc(r)}</button>`
+                  )
+                  .join("")}
+              </div>
+              <div class="form-grid">
+                <div class="form-group">
+                  <label class="form-label">Keluhan / Alasan Garansi *</label>
+                  <input class="form-control" id="no-war-reason" value="${esc(d.warranty_reason)}" placeholder="Contoh: Karpet masih bau apek" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">No. Nota Asal (Opsional)</label>
+                  <input class="form-control" id="no-war-ref" value="${esc(d.warranty_ref_order)}" placeholder="Contoh: CKB-20261229-005" />
+                </div>
+              </div>
+            </div>
+          `
+              : `
+            <div class="form-group span-2" style="background:var(--bg-subtle); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <span class="form-label" style="margin:0;">🏷️ Promo &amp; Diskon</span>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                  <button type="button" class="btn btn-sm ${isMusholaPreset ? "btn-primary" : "btn-secondary"}" id="no-preset-mushola">
+                    🕌 ${isMusholaPreset ? "Diskon Mushola 10% Aktif ✓" : "Pakai Diskon Mushola 10%"}
+                  </button>
+                  <label style="display:inline-flex; align-items:center; gap:6px; font-weight:700; font-size:12.5px; cursor:pointer; background:#fff; padding:6px 10px; border-radius:8px; border:1px solid var(--border-strong);">
+                    <input type="checkbox" id="no-disc-gmaps" ${d.discount_gmaps ? "checked" : ""} />
+                    ⭐ Diskon 10% Review GMaps
+                  </label>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="form-group">
+                  <label class="form-label">Diskon Khusus (%)</label>
+                  <input type="number" min="0" max="100" step="1" class="form-control" id="no-disc-pct" value="${esc(d.discount_percent || 0)}" placeholder="0" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Keterangan Diskon (tampil di Nota)</label>
+                  <input class="form-control" id="no-disc-label" value="${esc(d.discount_label || "")}" placeholder="Contoh: Diskon Khusus Mushola" />
+                </div>
+              </div>
+            </div>
+          `
+          }
 
           <div class="form-group span-2">
             <label class="form-label">Catatan Pesanan</label>
@@ -1941,12 +2085,18 @@ const App = (() => {
               ${renderItemsBuilderHtml(d.items, settings.catalog, "no")}
             </div>
             <div style="background:var(--bg-subtle); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-top:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-              <div style="font-size:13px; color:var(--ink-500);">
-                Subtotal: <strong>${formatRupiah(pricing.subtotal)}</strong>
-                ${pricing.discGmapsAmt > 0 ? ` • Diskon GMaps: <strong style="color:var(--green-600);">-${formatRupiah(pricing.discGmapsAmt)}</strong>` : ""}
-                ${isPickup ? ` • Ongkir: <strong>${pricing.deliveryFee > 0 ? formatRupiah(pricing.deliveryFee) : "GRATIS"}</strong>` : ""}
-              </div>
-              <div style="font-size:18px; font-weight:800; color:var(--cobalt-600);">Total: ${formatRupiah(pricing.total)}</div>
+              ${
+                isGaransi
+                  ? `<div style="font-size:13px; color:#5b21b6; font-weight:700;">🛡️ Klaim Garansi Bersih — Pencucian Ulang &amp; Antar-Jemput Gratis</div>
+                     <div style="font-size:18px; font-weight:800; color:#6d28d9;">Total: Rp 0 (GRATIS)</div>`
+                  : `<div style="font-size:13px; color:var(--ink-500);">
+                      Subtotal: <strong>${formatRupiah(pricing.subtotal)}</strong>
+                      ${pricing.discGmapsAmt > 0 ? ` • Diskon GMaps: <strong style="color:var(--green-600);">-${formatRupiah(pricing.discGmapsAmt)}</strong>` : ""}
+                      ${pricing.discPctAmt > 0 ? ` • ${esc(d.discount_label || "Diskon Khusus")} (${d.discount_percent}%): <strong style="color:var(--green-600);">-${formatRupiah(pricing.discPctAmt)}</strong>` : ""}
+                      ${isPickup ? ` • Ongkir: <strong>${pricing.deliveryFee > 0 ? formatRupiah(pricing.deliveryFee) : "GRATIS"}</strong>` : ""}
+                    </div>
+                    <div style="font-size:18px; font-weight:800; color:var(--cobalt-600);">Total: ${formatRupiah(pricing.total)}</div>`
+              }
             </div>
           </div>
         `
@@ -1976,7 +2126,18 @@ const App = (() => {
       if (pd) d.pickup_date = pd.value;
       if (pt) d.pickup_time = pt.value;
       d.estimated_carpet_count = Math.max(1, Number(document.getElementById("no-est-count").value) || 1);
-      d.discount_gmaps = document.getElementById("no-disc-gmaps").checked;
+      const warCb = document.getElementById("no-is-warranty");
+      if (warCb) d.is_warranty_order = warCb.checked;
+      const warR = document.getElementById("no-war-reason");
+      const warRef = document.getElementById("no-war-ref");
+      if (warR) d.warranty_reason = warR.value;
+      if (warRef) d.warranty_ref_order = warRef.value;
+      const gmCb = document.getElementById("no-disc-gmaps");
+      if (gmCb) d.discount_gmaps = gmCb.checked;
+      const pctEl = document.getElementById("no-disc-pct");
+      const lblEl = document.getElementById("no-disc-label");
+      if (pctEl) d.discount_percent = Math.min(100, Math.max(0, Number(pctEl.value) || 0));
+      if (lblEl) d.discount_label = lblEl.value;
       d.notes = document.getElementById("no-notes").value;
     };
 
@@ -2046,10 +2207,47 @@ const App = (() => {
       syncDraftInputs();
       if (d.measureNow) renderNewOrderModal();
     });
-    document.getElementById("no-disc-gmaps").addEventListener("change", () => {
+    document.getElementById("no-is-warranty").addEventListener("change", () => {
       syncDraftInputs();
-      if (d.measureNow) renderNewOrderModal();
+      if (d.is_warranty_order && !d.warranty_reason) d.warranty_reason = "Karpet masih bau";
+      renderNewOrderModal();
     });
+    document.querySelectorAll("[data-no-war-reason]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncDraftInputs();
+        d.warranty_reason = btn.dataset.noWarReason;
+        renderNewOrderModal();
+      });
+    });
+    const noGm = document.getElementById("no-disc-gmaps");
+    if (noGm) {
+      noGm.addEventListener("change", () => {
+        syncDraftInputs();
+        if (d.measureNow) renderNewOrderModal();
+      });
+    }
+    const noMusholaBtn = document.getElementById("no-preset-mushola");
+    if (noMusholaBtn) {
+      noMusholaBtn.addEventListener("click", () => {
+        syncDraftInputs();
+        if (Number(d.discount_percent) === 10 && /mushola|masjid/i.test(d.discount_label || "")) {
+          d.discount_percent = 0;
+          d.discount_label = "";
+        } else {
+          d.discount_percent = 10;
+          d.discount_label = "Diskon Khusus Mushola";
+        }
+        renderNewOrderModal();
+      });
+    }
+    const noPct = document.getElementById("no-disc-pct");
+    if (noPct) {
+      noPct.addEventListener("change", () => {
+        syncDraftInputs();
+        if (d.discount_percent > 0 && !d.discount_label.trim()) d.discount_label = "Diskon Khusus";
+        if (d.measureNow) renderNewOrderModal();
+      });
+    }
     document.getElementById("no-measure-now").addEventListener("change", (e) => {
       syncDraftInputs();
       d.measureNow = e.target.checked;
@@ -2146,9 +2344,14 @@ const App = (() => {
 
       const ts = new Date().toISOString();
       const slaDays = settings.business.slaDays || 7;
-      const calc = d.measureNow
-        ? calcItemsPricing(d.items, d.area, d.order_type, d.discount_gmaps, d.discount_manual, settings)
-        : { subtotal: 0, discGmapsAmt: 0, discManualAmt: 0, deliveryFee: 0, total: 0 };
+      const isGaransiSave = Boolean(d.is_warranty_order);
+      const calc = d.measureNow || isGaransiSave
+        ? calcItemsPricing(d.items, d.area, d.order_type, d.discount_gmaps, 0, settings, null, {
+            discountPercent: d.discount_percent,
+            discountNominal: d.discount_nominal,
+            isWarrantyOrder: isGaransiSave,
+          })
+        : { subtotal: 0, discGmapsAmt: 0, discPctAmt: 0, discNominalAmt: 0, discManualAmt: 0, deliveryFee: 0, total: 0 };
 
       const initialStatus = d.measureNow
         ? "proses_cuci"
@@ -2157,7 +2360,7 @@ const App = (() => {
         : "diterima";
 
       const orderRecord = {
-        order_number: CKB_DB.generateOrderNumber(),
+        order_number: CKB_DB.generateOrderNumber(isGaransiSave ? "GRN" : "CKB"),
         customer_id: savedCust.id,
         customer_name: savedCust.name,
         customer_phone: savedCust.phone,
@@ -2177,36 +2380,52 @@ const App = (() => {
         completed_at: "",
         items: d.measureNow ? d.items : [],
         photos: d.measureNow ? d.photos : [],
-        is_measured: Boolean(d.measureNow),
+        is_measured: Boolean(d.measureNow || isGaransiSave),
         subtotal: calc.subtotal,
-        discount_gmaps: Boolean(d.discount_gmaps),
+        discount_gmaps: isGaransiSave ? false : Boolean(d.discount_gmaps),
         discount_gmaps_amount: calc.discGmapsAmt,
+        discount_percent: isGaransiSave ? 0 : Number(d.discount_percent) || 0,
+        discount_percent_amount: calc.discPctAmt,
+        discount_label: isGaransiSave ? "" : String(d.discount_label || "").trim(),
+        discount_nominal: isGaransiSave ? 0 : Number(d.discount_nominal) || 0,
         discount_manual: calc.discManualAmt,
         delivery_fee: calc.deliveryFee,
         total: calc.total,
-        payment_status: "unpaid",
-        payment_method: "",
+        payment_status: isGaransiSave ? "warranty_free" : "unpaid",
+        payment_method: isGaransiSave ? "garansi" : "",
         paid_amount: 0,
         paid_at: "",
+        is_warranty_order: isGaransiSave,
+        warranty_ref_order: isGaransiSave ? String(d.warranty_ref_order || "").trim() : "",
+        warranty_reason: isGaransiSave ? String(d.warranty_reason || "Karpet masih bau").trim() : "",
         notes: d.notes.trim(),
-        warranty_count: 0,
-        warranty_notes: "",
+        warranty_count: isGaransiSave ? 1 : 0,
+        warranty_notes: isGaransiSave ? String(d.warranty_reason || "").trim() : "",
         pickup_notified_at: "",
         ready_notified_at: "",
         status_history: [
           {
             status: initialStatus,
             at: ts,
-            note: d.measureNow ? "Masuk workshop, difoto & diukur" : "Pesanan baru dicatat",
+            note: isGaransiSave
+              ? `Klaim Garansi Cuci Ulang GRATIS (${d.warranty_reason || "Garansi Bersih"})`
+              : d.measureNow
+              ? "Masuk workshop, difoto & diukur"
+              : "Pesanan baru dicatat",
           },
         ],
       };
 
       const savedOrder = await CKB_DB.saveOrder(orderRecord);
       closeModal();
-      toast(`Pesanan ${savedOrder.order_number} berhasil disimpan!`, "success");
+      toast(
+        isGaransiSave
+          ? `Pesanan Garansi GRATIS ${savedOrder.order_number} berhasil dibuat!`
+          : `Pesanan ${savedOrder.order_number} berhasil disimpan!`,
+        "success"
+      );
       renderCurrentView();
-      if (d.measureNow) {
+      if (d.measureNow || isGaransiSave) {
         openNotaModal(savedOrder.id);
       }
     });
@@ -2359,6 +2578,7 @@ const App = (() => {
     const o = activeOrderDraft;
     if (!o) return;
     const isPickup = o.order_type === "pickup";
+    const isGaransi = Boolean(o.is_warranty_order);
     const steps = getStepsForOrder(o.order_type);
     const currentIdx = steps.findIndex((s) => s.key === o.status);
     const sla = calcOrderDuration(o, settings.business.slaDays || 7);
@@ -2368,10 +2588,16 @@ const App = (() => {
       o.area,
       o.order_type,
       o.discount_gmaps,
-      o.discount_manual,
+      0,
       settings,
-      o.custom_fee_override ?? null
+      o.custom_fee_override ?? null,
+      {
+        discountPercent: o.discount_percent,
+        discountNominal: o.discount_nominal,
+        isWarrantyOrder: isGaransi,
+      }
     );
+    const isMusholaPreset = Number(o.discount_percent) === 10 && /mushola|masjid/i.test(o.discount_label || "");
 
     const waJemput = buildWALink(o.customer_phone, WA_TEMPLATES.kurirJemput(o, settings.business));
     const waAntar = buildWALink(o.customer_phone, WA_TEMPLATES.kurirAntar(o, settings.business));
@@ -2381,7 +2607,9 @@ const App = (() => {
       <div class="modal-head">
         <div>
           <h3 class="modal-title" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="tag-code-pill ${isGaransi ? "tag-code-pill--garansi" : ""}">🏷️ ${esc(getShortTagCode(o))}</span>
             <span class="mono">${esc(o.order_number)}</span>
+            ${isGaransi ? `<span class="badge badge--purple">🛡️ GARANSI GRATIS</span>` : ""}
             <span class="type-pill type-pill--${o.order_type}">${isPickup ? "🚚 Antar-Jemput" : "🏠 Datang Langsung"}</span>
             ${
               o.status === "garansi_cuci_ulang"
@@ -2394,6 +2622,33 @@ const App = (() => {
       </div>
 
       <div class="modal-body">
+        ${
+          isGaransi
+            ? `
+          <div style="background:#f5f3ff; border:1px solid #c4b5fd; border-radius:12px; padding:12px 14px; margin-bottom:14px; color:#5b21b6;">
+            <div style="font-weight:800; font-size:13.5px;">🛡️ PESANAN KLAIM GARANSI CUCI ULANG — GRATIS (Rp 0)</div>
+            <div style="font-size:12.5px; margin-top:4px;">
+              ${o.warranty_ref_order ? `Ref. Nota Asal: <strong class="mono">${esc(o.warranty_ref_order)}</strong> • ` : ""}
+              Keluhan: <strong>${esc(o.warranty_reason || "Karpet masih bau / kurang bersih")}</strong>
+            </div>
+          </div>
+        `
+            : ""
+        }
+        <!-- CARPET TAG QUICK BAR -->
+        <div class="alert-box alert-box--info" style="margin-bottom:14px; align-items:center;">
+          <div>
+            <strong>🏷️ Kode Tag Fisik Karpet: <span class="mono" style="font-size:14.5px;">${esc(getShortTagCode(o))} • ${esc(getShortCustomerName(o.customer_name))}</span></strong>
+            <div style="font-size:12px; margin-top:2px;">
+              Tulis/pasang di tiap karpet: <strong>${getCarpetTags(o)
+                .map((t) => esc(t.fullTag))
+                .slice(0, 3)
+                .join("  |  ")}${getCarpetTags(o).length > 3 ? ` (+${getCarpetTags(o).length - 3} lainnya)` : ""}</strong>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="od-open-tags">🏷️ Lihat / Cetak Tag</button>
+        </div>
+
         <!-- STATUS STEPPER -->
         <div style="margin-bottom:16px;">
           <div class="form-label" style="margin-bottom:6px;">Tahapan Status (${isPickup ? "Skema Antar-Jemput" : "Skema Datang Langsung"}) — Klik untuk ubah tahap:</div>
@@ -2519,59 +2774,95 @@ const App = (() => {
 
           ${renderItemsBuilderHtml(o.items, settings.catalog, "od")}
 
-          <div class="form-grid" style="margin-top:12px; background:var(--bg-subtle); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
-            <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:13px; cursor:pointer;">
-                <input type="checkbox" id="od-disc-gmaps" ${o.discount_gmaps ? "checked" : ""} />
-                ⭐ Diskon 10% Review Google Maps (${formatRupiah(calc.discGmapsAmt)})
-              </label>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Diskon Manual Tambahan (Rp)</label>
-              <input type="number" step="1000" min="0" class="form-control" id="od-disc-manual" value="${esc(o.discount_manual || 0)}" />
-            </div>
-            ${
-              isPickup
-                ? `
-              <div class="form-group">
-                <label class="form-label">Ongkir (${o.area === "luar_pangkalpinang" ? "Luar Pangkal Pinang" : "Pangkal Pinang — Gratis"})</label>
-                <input type="number" step="5000" min="0" class="form-control" id="od-delivery-fee" value="${esc(calc.deliveryFee)}" />
-                ${
-                  o.area === "luar_pangkalpinang"
-                    ? `<div class="form-hint">Gratis otomatis jika subtotal ≥ ${formatRupiah(settings.shipping.outsideMinOrder)}</div>`
-                    : ""
-                }
+          ${
+            isGaransi
+              ? `
+            <div style="margin-top:12px; background:#f5f3ff; border:1px solid #c4b5fd; border-radius:12px; padding:14px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+              <div>
+                <div style="font-weight:800; color:#5b21b6;">🛡️ Pencucian Ulang Garansi Bersih</div>
+                <div style="font-size:12.5px; color:#6d28d9;">Tidak ada biaya cuci maupun ongkir (Rp 0 — GRATIS).</div>
               </div>
-            `
-                : ""
-            }
-            <div class="form-group" style="justify-content:flex-end; align-items:flex-end;">
-              <div style="font-size:12px; color:var(--ink-500);">Total Akhir</div>
-              <div style="font-size:22px; font-weight:800; color:var(--cobalt-600);">${formatRupiah(calc.total)}</div>
+              <div style="font-size:22px; font-weight:800; color:#6d28d9;">Rp 0 (GRATIS)</div>
             </div>
-          </div>
+          `
+              : `
+            <div class="form-grid" style="margin-top:12px; background:var(--bg-subtle); border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
+              <div class="form-group span-2" style="flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+                <button type="button" class="btn btn-sm ${isMusholaPreset ? "btn-primary" : "btn-secondary"}" id="od-preset-mushola">
+                  🕌 ${isMusholaPreset ? "Diskon Mushola 10% Aktif ✓" : "Pakai Diskon Mushola 10%"}
+                </button>
+                <label style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:13px; cursor:pointer;">
+                  <input type="checkbox" id="od-disc-gmaps" ${o.discount_gmaps ? "checked" : ""} />
+                  ⭐ Diskon 10% Review Google Maps (${formatRupiah(calc.discGmapsAmt)})
+                </label>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Diskon Khusus (%) — ${formatRupiah(calc.discPctAmt)}</label>
+                <input type="number" min="0" max="100" step="1" class="form-control" id="od-disc-pct" value="${esc(o.discount_percent || 0)}" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Keterangan Diskon (di Nota)</label>
+                <input class="form-control" id="od-disc-label" value="${esc(o.discount_label || "")}" placeholder="Contoh: Diskon Khusus Mushola" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Diskon Nominal Tambahan (Rp)</label>
+                <input type="number" step="1000" min="0" class="form-control" id="od-disc-nominal" value="${esc(o.discount_nominal || 0)}" />
+              </div>
+              ${
+                isPickup
+                  ? `
+                <div class="form-group">
+                  <label class="form-label">Ongkir (${o.area === "luar_pangkalpinang" ? "Luar Pangkal Pinang" : "Pangkal Pinang — Gratis"})</label>
+                  <input type="number" step="5000" min="0" class="form-control" id="od-delivery-fee" value="${esc(calc.deliveryFee)}" />
+                  ${
+                    o.area === "luar_pangkalpinang"
+                      ? `<div class="form-hint">Gratis otomatis jika subtotal ≥ ${formatRupiah(settings.shipping.outsideMinOrder)}</div>`
+                      : ""
+                  }
+                </div>
+              `
+                  : ""
+              }
+              <div class="form-group span-2" style="align-items:flex-end; border-top:1px solid var(--border); padding-top:10px;">
+                <div style="font-size:12px; color:var(--ink-500);">Total Akhir</div>
+                <div style="font-size:22px; font-weight:800; color:var(--cobalt-600);">${formatRupiah(calc.total)}</div>
+              </div>
+            </div>
+          `
+          }
         </div>
 
         <!-- SECTION 3: PEMBAYARAN -->
         <div style="background:var(--bg-subtle); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px;">
-          <h4 style="margin:0 0 10px; font-size:14.5px;">💰 3. Pembayaran (Bayar Penuh Saat Diantar / Diambil)</h4>
+          <h4 style="margin:0 0 10px; font-size:14.5px;">${isGaransi ? "🛡️ 3. Catatan Garansi &amp; Kondisi Karpet" : "💰 3. Pembayaran (Bayar Penuh Saat Diantar / Diambil)"}</h4>
           <div class="form-grid">
-            <div class="form-group">
-              <label class="form-label">Status Pembayaran</label>
-              <select class="form-control" id="od-pay-status">
-                <option value="unpaid" ${o.payment_status !== "paid" ? "selected" : ""}>⏳ Belum Bayar (Bayar saat serah terima)</option>
-                <option value="paid" ${o.payment_status === "paid" ? "selected" : ""}>✅ LUNAS</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Metode Pembayaran</label>
-              <select class="form-control" id="od-pay-method">
-                <option value="">-- Pilih metode --</option>
-                ${CKB_CONFIG.PAYMENT_METHODS.map(
-                  (m) => `<option value="${m.key}" ${o.payment_method === m.key ? "selected" : ""}>${m.label}</option>`
-                ).join("")}
-              </select>
-            </div>
+            ${
+              isGaransi
+                ? `
+              <div class="form-group span-2">
+                <label class="form-label">Keluhan / Alasan Garansi</label>
+                <input class="form-control" id="od-war-reason" value="${esc(o.warranty_reason || "")}" placeholder="Contoh: Karpet masih bau" />
+              </div>
+            `
+                : `
+              <div class="form-group">
+                <label class="form-label">Status Pembayaran</label>
+                <select class="form-control" id="od-pay-status">
+                  <option value="unpaid" ${o.payment_status !== "paid" ? "selected" : ""}>⏳ Belum Bayar (Bayar saat serah terima)</option>
+                  <option value="paid" ${o.payment_status === "paid" ? "selected" : ""}>✅ LUNAS</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Metode Pembayaran</label>
+                <select class="form-control" id="od-pay-method">
+                  <option value="">-- Pilih metode --</option>
+                  ${CKB_CONFIG.PAYMENT_METHODS.map(
+                    (m) => `<option value="${m.key}" ${o.payment_method === m.key ? "selected" : ""}>${m.label}</option>`
+                  ).join("")}
+                </select>
+              </div>
+            `
+            }
             <div class="form-group span-2">
               <label class="form-label">Catatan Internal / Kondisi Karpet</label>
               <textarea class="form-control" id="od-notes">${esc(o.notes || "")}</textarea>
@@ -2580,8 +2871,8 @@ const App = (() => {
         </div>
 
         ${
-          o.warranty_count > 0
-            ? `<div class="alert-box alert-box--info">🛡️ Pesanan ini pernah tercatat <strong>Cuci Ulang Garansi (${o.warranty_count}×)</strong>. Catatan: ${esc(o.warranty_notes || "-")}</div>`
+          !isGaransi && o.warranty_count > 0
+            ? `<div class="alert-box alert-box--info">🛡️ Pesanan ini pernah memiliki <strong>${o.warranty_count}× Klaim Garansi Cuci Ulang (Gratis)</strong>. Catatan terakhir: ${esc(o.warranty_notes || "-")}</div>`
             : ""
         }
       </div>
@@ -2589,7 +2880,11 @@ const App = (() => {
       <div class="modal-foot" style="justify-content:space-between;">
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-danger btn-sm" id="od-delete-btn">🗑️ Hapus</button>
-          <button type="button" class="btn btn-purple btn-sm" id="od-warranty-btn">🛡️ Cuci Ulang Garansi</button>
+          ${
+            !isGaransi
+              ? `<button type="button" class="btn btn-purple btn-sm" id="od-warranty-btn">🛡️ Klaim Garansi Cuci Ulang (Gratis)</button>`
+              : ""
+          }
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-secondary" id="od-open-nota">🧾 Nota Digital</button>
@@ -2609,12 +2904,25 @@ const App = (() => {
       if (pt) o.pickup_time = pt.value;
       if (dd) o.delivery_date = dd.value;
       if (dt) o.delivery_time = dt.value;
-      o.discount_gmaps = document.getElementById("od-disc-gmaps").checked;
-      o.discount_manual = Math.max(0, Number(document.getElementById("od-disc-manual").value) || 0);
-      const feeInput = document.getElementById("od-delivery-fee");
-      if (feeInput) o.custom_fee_override = Math.max(0, Number(feeInput.value) || 0);
-      o.payment_status = document.getElementById("od-pay-status").value;
-      o.payment_method = document.getElementById("od-pay-method").value;
+      if (!isGaransi) {
+        const gmEl = document.getElementById("od-disc-gmaps");
+        const pctEl = document.getElementById("od-disc-pct");
+        const lblEl = document.getElementById("od-disc-label");
+        const nomEl = document.getElementById("od-disc-nominal");
+        if (gmEl) o.discount_gmaps = gmEl.checked;
+        if (pctEl) o.discount_percent = Math.min(100, Math.max(0, Number(pctEl.value) || 0));
+        if (lblEl) o.discount_label = lblEl.value;
+        if (nomEl) o.discount_nominal = Math.max(0, Number(nomEl.value) || 0);
+        const feeInput = document.getElementById("od-delivery-fee");
+        if (feeInput) o.custom_fee_override = Math.max(0, Number(feeInput.value) || 0);
+        const psEl = document.getElementById("od-pay-status");
+        const pmEl = document.getElementById("od-pay-method");
+        if (psEl) o.payment_status = psEl.value;
+        if (pmEl) o.payment_method = pmEl.value;
+      } else {
+        const wrEl = document.getElementById("od-war-reason");
+        if (wrEl) o.warranty_reason = wrEl.value;
+      }
       o.notes = document.getElementById("od-notes").value;
     };
 
@@ -2625,16 +2933,27 @@ const App = (() => {
         o.area,
         o.order_type,
         o.discount_gmaps,
-        o.discount_manual,
+        0,
         settings,
-        o.custom_fee_override ?? null
+        o.custom_fee_override ?? null,
+        {
+          discountPercent: o.discount_percent,
+          discountNominal: o.discount_nominal,
+          isWarrantyOrder: isGaransi,
+        }
       );
-      o.is_measured = (o.items || []).length > 0;
+      o.is_measured = Boolean(isGaransi || (o.items || []).length > 0);
       o.subtotal = priced.subtotal;
       o.discount_gmaps_amount = priced.discGmapsAmt;
+      o.discount_percent_amount = priced.discPctAmt;
+      o.discount_manual = priced.discManualAmt;
       o.delivery_fee = priced.deliveryFee;
       o.total = priced.total;
-      if (o.payment_status === "paid" && !o.paid_at) {
+      if (isGaransi) {
+        o.payment_status = "warranty_free";
+        o.payment_method = "garansi";
+        o.paid_amount = 0;
+      } else if (o.payment_status === "paid" && !o.paid_at) {
         o.paid_at = new Date().toISOString();
         o.paid_amount = o.total;
       }
@@ -2650,6 +2969,10 @@ const App = (() => {
     };
 
     document.getElementById("m-close").addEventListener("click", closeModal);
+    document.getElementById("od-open-tags").addEventListener("click", async () => {
+      await persistDraft("Membuka label Tag Karpet...");
+      openCarpetTagModal(o.id);
+    });
 
     // Stepper clicks
     document.querySelectorAll("[data-set-step]").forEach((btn) => {
@@ -2661,7 +2984,7 @@ const App = (() => {
           toast("Wajib unggah minimal 1 foto identifikasi karpet terlebih dahulu sebelum masuk proses cuci!", "warn");
           return;
         }
-        if (target === "selesai" && o.payment_status !== "paid") {
+        if (target === "selesai" && !isGaransi && o.payment_status !== "paid") {
           if (!confirm("Status pembayaran masih Belum Bayar. Tetap tandai Selesai?")) return;
         }
         o.status = target;
@@ -2739,20 +3062,38 @@ const App = (() => {
       renderOrderDetailModal();
     });
 
-    document.getElementById("od-disc-gmaps").addEventListener("change", () => {
-      syncOrderFields();
-      renderOrderDetailModal();
-    });
-    document.getElementById("od-disc-manual").addEventListener("change", () => {
-      syncOrderFields();
-      renderOrderDetailModal();
-    });
-    const feeInp = document.getElementById("od-delivery-fee");
-    if (feeInp) {
-      feeInp.addEventListener("change", () => {
+    if (!isGaransi) {
+      document.getElementById("od-preset-mushola").addEventListener("click", () => {
+        syncOrderFields();
+        if (Number(o.discount_percent) === 10 && /mushola|masjid/i.test(o.discount_label || "")) {
+          o.discount_percent = 0;
+          o.discount_label = "";
+        } else {
+          o.discount_percent = 10;
+          o.discount_label = "Diskon Khusus Mushola";
+        }
+        renderOrderDetailModal();
+      });
+      document.getElementById("od-disc-gmaps").addEventListener("change", () => {
         syncOrderFields();
         renderOrderDetailModal();
       });
+      document.getElementById("od-disc-pct").addEventListener("change", () => {
+        syncOrderFields();
+        if (o.discount_percent > 0 && !o.discount_label.trim()) o.discount_label = "Diskon Khusus";
+        renderOrderDetailModal();
+      });
+      document.getElementById("od-disc-nominal").addEventListener("change", () => {
+        syncOrderFields();
+        renderOrderDetailModal();
+      });
+      const feeInp = document.getElementById("od-delivery-fee");
+      if (feeInp) {
+        feeInp.addEventListener("change", () => {
+          syncOrderFields();
+          renderOrderDetailModal();
+        });
+      }
     }
 
     // Save / Nota / Warranty / Delete
@@ -2766,20 +3107,13 @@ const App = (() => {
       openNotaModal(o.id);
     });
 
-    document.getElementById("od-warranty-btn").addEventListener("click", async () => {
-      const reason = prompt("Masukkan catatan / alasan Cuci Ulang Garansi (Gratis):", "Noda masih tersisa / bau belum hilang");
-      if (reason === null) return;
-      syncOrderFields();
-      o.status = "garansi_cuci_ulang";
-      o.warranty_count = (o.warranty_count || 0) + 1;
-      o.warranty_notes = reason.trim();
-      o.status_history = [
-        ...(o.status_history || []),
-        { status: "garansi_cuci_ulang", at: new Date().toISOString(), note: "Cuci Ulang Garansi: " + reason.trim() },
-      ];
-      await persistDraft("Pesanan masuk status Cuci Ulang Garansi (Gratis)!");
-      renderOrderDetailModal();
-    });
+    const warBtn = document.getElementById("od-warranty-btn");
+    if (warBtn) {
+      warBtn.addEventListener("click", async () => {
+        await persistDraft("Membuka formulir Klaim Garansi...");
+        openWarrantyClaimModal(o.id);
+      });
+    }
 
     document.getElementById("od-delete-btn").addEventListener("click", async () => {
       if (!confirm(`Hapus permanen pesanan ${o.order_number}?`)) return;
@@ -2788,6 +3122,192 @@ const App = (() => {
       toast("Pesanan dihapus", "info");
       renderCurrentView();
     });
+  }
+
+  // ==================== MODAL: KLAIM GARANSI CUCI ULANG (GRATIS) ====================
+  function openWarrantyClaimModal(sourceOrderId) {
+    const { orders, settings } = CKB_DB.getState();
+    const src = orders.find((x) => x.id === sourceOrderId);
+    if (!src) return;
+
+    let claimType = src.order_type || "pickup";
+    let claimReason = "Karpet masih bau";
+    let claimDate = todayStr(0);
+    let claimTime = "10:00";
+
+    const renderClaim = () => {
+      const isPickup = claimType === "pickup";
+      openModal(
+        `
+        <div class="modal-head">
+          <h3 class="modal-title">🛡️ Klaim Garansi Cuci Ulang (GRATIS — Rp 0)</h3>
+          <button type="button" class="modal-close" id="m-close">×</button>
+        </div>
+        <div class="modal-body">
+          <div style="background:#f5f3ff; border:1px solid #c4b5fd; border-radius:12px; padding:12px 14px; margin-bottom:14px; color:#5b21b6;">
+            <div style="font-size:12px; font-weight:700;">REF. NOTA ASAL: <span class="mono">${esc(src.order_number)}</span></div>
+            <div style="font-size:15.5px; font-weight:800; margin-top:2px;">${esc(src.customer_name)}</div>
+            <div style="font-size:12.5px; margin-top:2px;">Pencucian ulang garansi akan dibuat sebagai pesanan baru bertanda <strong>GRATIS (Rp 0)</strong> sehingga omzet transaksi lama tetap aman, jadwal kurir tetap tercatat, dan Nota Garansi langsung bisa dikirim ke WA.</div>
+          </div>
+
+          <div class="form-group" style="margin-bottom:12px;">
+            <label class="form-label">Pilih Keluhan Cepat:</label>
+            <div class="chip-group">
+              ${["Karpet masih bau", "Noda masih tersisa", "Masih terasa lembap", "Kurang wangi / kurang bersih"]
+                .map(
+                  (r) =>
+                    `<button type="button" class="chip ${claimReason === r ? "active" : ""}" data-claim-chip="${esc(r)}">${esc(r)}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-bottom:14px;">
+            <label class="form-label">Detail Keluhan / Alasan Klaim Garansi *</label>
+            <input class="form-control" id="wc-reason" value="${esc(claimReason)}" placeholder="Contoh: Karpet masih bau di bagian tengah" />
+          </div>
+
+          <div class="seg-cards">
+            <button type="button" class="seg-card ${isPickup ? "active" : ""}" data-wc-type="pickup">
+              <div class="seg-card-title">🚚 Dijemput Kurir (Gratis)</div>
+              <div class="seg-card-sub">Masuk jadwal kurir untuk jemput &amp; antar balik</div>
+            </button>
+            <button type="button" class="seg-card ${!isPickup ? "active" : ""}" data-wc-type="dropoff">
+              <div class="seg-card-title">🏠 Antar ke Workshop (Gratis)</div>
+              <div class="seg-card-sub">Pelanggan antar langsung ke lokasi</div>
+            </button>
+          </div>
+
+          ${
+            isPickup
+              ? `
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label">Tanggal Jemput Ulang</label>
+                <input type="date" class="form-control" id="wc-date" value="${esc(claimDate)}" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Jam Janji Jemput</label>
+                <input type="time" class="form-control" id="wc-time" value="${esc(claimTime)}" />
+              </div>
+            </div>
+          `
+              : ""
+          }
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="m-cancel">Batal</button>
+          <button type="button" class="btn btn-primary" id="wc-submit">🛡️ Buat Pesanan Garansi (GRATIS Rp 0)</button>
+        </div>
+        `,
+        "sm"
+      );
+
+      document.getElementById("m-close").addEventListener("click", closeModal);
+      document.getElementById("m-cancel").addEventListener("click", closeModal);
+
+      document.querySelectorAll("[data-claim-chip]").forEach((b) => {
+        b.addEventListener("click", () => {
+          claimReason = b.dataset.claimChip;
+          renderClaim();
+        });
+      });
+
+      document.querySelectorAll("[data-wc-type]").forEach((b) => {
+        b.addEventListener("click", () => {
+          claimReason = document.getElementById("wc-reason").value;
+          const dt = document.getElementById("wc-date");
+          const tm = document.getElementById("wc-time");
+          if (dt) claimDate = dt.value;
+          if (tm) claimTime = tm.value;
+          claimType = b.dataset.wcType;
+          renderClaim();
+        });
+      });
+
+      document.getElementById("wc-submit").addEventListener("click", async () => {
+        claimReason = document.getElementById("wc-reason").value.trim() || "Karpet masih bau";
+        const dt = document.getElementById("wc-date");
+        const tm = document.getElementById("wc-time");
+        if (dt) claimDate = dt.value;
+        if (tm) claimTime = tm.value;
+
+        const ts = new Date().toISOString();
+        const slaDays = settings.business.slaDays || 7;
+
+        // 1. Update source order warranty counter & note (tanpa merusak omzetnya!)
+        await CKB_DB.saveOrder({
+          ...src,
+          warranty_count: (src.warranty_count || 0) + 1,
+          warranty_notes: claimReason,
+          status_history: [
+            ...(src.status_history || []),
+            { status: "garansi_cuci_ulang", at: ts, note: `Klaim Garansi GRATIS dibuat (${claimReason})` },
+          ],
+        });
+
+        // 2. Create dedicated FREE Warranty Rewash Order (GRN-...)
+        const warrantyOrder = await CKB_DB.saveOrder({
+          order_number: CKB_DB.generateOrderNumber("GRN"),
+          customer_id: src.customer_id,
+          customer_name: src.customer_name,
+          customer_phone: src.customer_phone,
+          customer_address: src.customer_address || "",
+          customer_landmark: src.customer_landmark || "",
+          shareloc_url: src.shareloc_url || "",
+          area: src.area || "pangkalpinang",
+          order_type: claimType,
+          status: claimType === "pickup" ? "menunggu_jemput" : "diterima",
+          estimated_carpet_count: src.estimated_carpet_count || (src.items || []).length || 1,
+          pickup_date: claimType === "pickup" ? claimDate : "",
+          pickup_time: claimType === "pickup" ? claimTime : "",
+          delivery_date: "",
+          delivery_time: "",
+          received_at: claimType === "dropoff" ? ts : "",
+          due_date: todayStr(slaDays),
+          completed_at: "",
+          items: structuredClone(src.items || []),
+          photos: structuredClone(src.photos || []),
+          is_measured: true,
+          subtotal: 0,
+          discount_gmaps: false,
+          discount_gmaps_amount: 0,
+          discount_percent: 0,
+          discount_percent_amount: 0,
+          discount_label: "",
+          discount_nominal: 0,
+          discount_manual: 0,
+          delivery_fee: 0,
+          total: 0,
+          payment_status: "warranty_free",
+          payment_method: "garansi",
+          paid_amount: 0,
+          paid_at: "",
+          is_warranty_order: true,
+          warranty_ref_order: src.order_number,
+          warranty_reason: claimReason,
+          notes: `Klaim Garansi dari ${src.order_number}: ${claimReason}`,
+          warranty_count: 1,
+          warranty_notes: claimReason,
+          pickup_notified_at: "",
+          ready_notified_at: "",
+          status_history: [
+            {
+              status: claimType === "pickup" ? "menunggu_jemput" : "diterima",
+              at: ts,
+              note: `Klaim Garansi Cuci Ulang GRATIS dari ${src.order_number} (${claimReason})`,
+            },
+          ],
+        });
+
+        closeModal();
+        toast(`Pesanan Garansi GRATIS ${warrantyOrder.order_number} berhasil dibuat!`, "success");
+        renderCurrentView();
+        openNotaModal(warrantyOrder.id);
+      });
+    };
+
+    renderClaim();
   }
 
   // ==================== QUICK ACTIONS ====================
@@ -2899,7 +3419,10 @@ const App = (() => {
         ${CKB_NOTA.renderHtml(order, settings)}
       </div>
       <div class="modal-foot" style="justify-content:space-between;">
-        <button type="button" class="btn btn-secondary btn-sm" id="nota-print-btn">🖨️ Cetak / PDF</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="nota-print-btn">🖨️ Cetak / PDF</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="nota-copy-wa-btn">📋 Salin Teks WA</button>
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-secondary" id="nota-png-btn">🖼️ Unduh Gambar (PNG)</button>
           <button type="button" class="btn btn-primary" id="nota-share-btn">📤 Bagikan Gambar</button>
@@ -2911,6 +3434,15 @@ const App = (() => {
     );
 
     document.getElementById("m-close").addEventListener("click", closeModal);
+
+    document.getElementById("nota-copy-wa-btn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(waText);
+        toast("Teks nota rapi disalin! Tinggal Ctrl+V / Tempel di WhatsApp.", "success");
+      } catch (_) {
+        toast("Gagal menyalin otomatis, gunakan tombol Kirim Nota ke WA.", "warn");
+      }
+    });
 
     document.getElementById("nota-png-btn").addEventListener("click", async () => {
       await CKB_NOTA.downloadPng(order, settings);
@@ -2929,6 +3461,84 @@ const App = (() => {
     document.getElementById("nota-print-btn").addEventListener("click", () => {
       const printRoot = document.getElementById("print-root");
       printRoot.innerHTML = CKB_NOTA.renderHtml(order, settings);
+      setTimeout(() => window.print(), 150);
+    });
+  }
+
+  // ==================== MODAL: CARPET TAGS (SHORT UNIQUE CODE) ====================
+  function openCarpetTagModal(orderId) {
+    const { orders } = CKB_DB.getState();
+    const order = orders.find((o) => o.id === orderId);
+    if (!order) return;
+
+    const tags = getCarpetTags(order);
+    const tie = tags[0]?.tieColor || { name: "BIRU", hex: "#155eef", bg: "#dbeafe", label: "Antar-Jemput" };
+
+    const tagsGridHtml = `
+      <div class="carpet-tag-grid">
+        ${tags
+          .map(
+            (t) => `
+          <div class="carpet-tag-card" style="border-color:${t.tieColor.hex};">
+            <div class="carpet-tag-head">
+              <div class="carpet-tag-big">${esc(t.tagCode)}</div>
+              <div class="carpet-tag-piece" style="background:${t.tieColor.hex};">${esc(t.pieceLabel)}</div>
+            </div>
+            <div class="carpet-tag-name">${esc(t.shortName)}</div>
+            <div style="font-size:12px; font-weight:700; color:var(--ink-700);">${esc(t.itemName)} • ${esc(t.sizeText)}</div>
+            ${t.note ? `<div style="font-size:11.5px; color:var(--ink-500);">Catatan: ${esc(t.note)}</div>` : ""}
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-top:4px; gap:6px; flex-wrap:wrap;">
+              <span class="carpet-tag-tie" style="background:${t.tieColor.bg}; color:${t.tieColor.hex};">
+                Kabel Ties: ${esc(t.tieColor.name)} (${esc(t.tieColor.label)})
+              </span>
+              <span style="font-size:11px; color:var(--ink-500); font-weight:700;">Selesai: ${formatDateID(order.due_date)}</span>
+            </div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+
+    openModal(
+      `
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title">🏷️ Tag Identifikasi Karpet — ${esc(getShortTagCode(order))} (${tags.length} karpet)</h3>
+        </div>
+        <button type="button" class="modal-close" id="m-close">×</button>
+      </div>
+      <div class="modal-body" style="background:var(--bg-app);">
+        <div class="alert-box alert-box--info" style="margin-bottom:14px;">
+          <div>
+            <strong>Panduan Pasang di Karpet:</strong> Tulis kode di bawah pakai <strong>spidol permanen</strong> ke tag plastik/Tyvek lalu ikat di sudut karpet pakai <strong>kabel ties warna ${esc(tie.name)}</strong> (${esc(tie.label)}), atau klik <strong>Cetak Label Tag</strong> untuk diprint.
+          </div>
+        </div>
+        ${tagsGridHtml}
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;">
+        <button type="button" class="btn btn-secondary btn-sm" id="tag-back-detail">← Detail Pesanan</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary" id="tag-copy-btn">📋 Salin Daftar Tag</button>
+          <button type="button" class="btn btn-primary" id="tag-print-btn">🖨️ Cetak Label Tag</button>
+        </div>
+      </div>
+      `,
+      "lg"
+    );
+
+    document.getElementById("m-close").addEventListener("click", closeModal);
+    document.getElementById("tag-back-detail").addEventListener("click", () => openOrderDetailModal(order.id));
+    document.getElementById("tag-copy-btn").addEventListener("click", async () => {
+      const txt = tags.map((t) => `${t.fullTag} (${t.itemName} ${t.sizeText})`).join("\n");
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast("Daftar tag karpet disalin!", "success");
+      } catch (_) {}
+    });
+    document.getElementById("tag-print-btn").addEventListener("click", () => {
+      const printRoot = document.getElementById("print-root");
+      printRoot.innerHTML = tagsGridHtml;
       setTimeout(() => window.print(), 150);
     });
   }
