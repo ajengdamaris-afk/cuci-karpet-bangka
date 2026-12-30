@@ -151,6 +151,23 @@ const App = (() => {
     return { subtotal, discGmapsAmt, discPctAmt, discNominalAmt, discManualAmt, deliveryFee, total };
   }
 
+  function waLinkAttrs(phone, message) {
+    const waApp = CKB_DB.getState().settings?.business?.waApp || "business";
+    const href = buildWALink(phone, message, waApp);
+    const isIntent = href.startsWith("intent://");
+    return `href="${href}"${isIntent ? "" : ' target="_blank" rel="noopener"'}`;
+  }
+
+  function openWaLink(phone, message) {
+    const waApp = CKB_DB.getState().settings?.business?.waApp || "business";
+    const href = buildWALink(phone, message, waApp);
+    if (href.startsWith("intent://")) {
+      window.location.href = href;
+    } else {
+      window.open(href, "_blank", "noopener");
+    }
+  }
+
   // ==================== PIN SECURITY GATE ====================
   function showPinOverlay() {
     const { settings } = CKB_DB.getState();
@@ -273,6 +290,10 @@ const App = (() => {
         ["menunggu_jemput", "dijemput", "siap_antar", "sedang_diantar"].includes(o.status)
     );
 
+    const dropoffUnnotified = orders.filter(
+      (o) => o.order_type === "dropoff" && o.status === "siap_diambil" && !o.ready_notified_at
+    );
+
     const slaEl = document.getElementById("nav-badge-sla");
     if (urgentSla.length > 0) {
       slaEl.textContent = urgentSla.length;
@@ -283,6 +304,27 @@ const App = (() => {
     document.getElementById("nav-badge-orders").textContent = activeOrders.length;
     document.getElementById("nav-badge-schedule").textContent = courierActive.length;
     document.getElementById("nav-badge-customers").textContent = customers.length;
+
+    const bellEl = document.getElementById("topbar-bell-count");
+    const totalAlerts = urgentSla.length + dropoffUnnotified.length;
+    if (bellEl) {
+      if (totalAlerts > 0) {
+        bellEl.textContent = totalAlerts;
+        bellEl.classList.remove("hidden");
+      } else {
+        bellEl.classList.add("hidden");
+      }
+    }
+
+    const mnavSch = document.getElementById("mnav-badge-schedule");
+    if (mnavSch) {
+      if (courierActive.length > 0) {
+        mnavSch.textContent = courierActive.length;
+        mnavSch.classList.remove("hidden");
+      } else {
+        mnavSch.classList.add("hidden");
+      }
+    }
   }
 
   function switchView(view) {
@@ -291,13 +333,14 @@ const App = (() => {
       el.classList.toggle("active", el.dataset.view === view);
     });
 
+    const biz = CKB_DB.getState().settings?.business || CKB_CONFIG.DEFAULT_SETTINGS.business;
     const titles = {
-      dashboard: ["Dashboard & Monitor Durasi", "Pantau SLA 7 hari, jadwal kurir, dan ringkasan usaha"],
+      dashboard: ["Halo, Tim Cuci Karpet", biz.address || "Jl. Hotel Ranggi No.9A, Pangkal Pinang"],
       orders: ["Daftar Pesanan", "Kelola pesanan Antar-Jemput & Datang Langsung"],
-      schedule: ["Jadwal Antar-Jemput (Kurir)", "Chat WA pelanggan, buka Shareloc & update status kurir"],
-      customers: ["Histori Pelanggan", "Database pelanggan, histori Shareloc & riwayat transaksi"],
-      reports: ["Laporan Usaha", "Rekap omzet, piutang belum lunas, dan ekspor CSV"],
-      settings: ["Pengaturan & Online Cloud", "Daftar harga, rekening/QRIS, PIN, dan sinkronisasi multi-HP"],
+      schedule: ["Jadwal Antar-Jemput", "Chat WA Business, buka Shareloc & update kurir"],
+      customers: ["Histori Pelanggan", "Database pelanggan, Shareloc & riwayat order"],
+      reports: ["Laporan Usaha", "Rekap omzet, piutang belum lunas & ekspor CSV"],
+      settings: ["Pengaturan & Cloud", "Rekening BCA/QRIS, daftar harga, PIN & sinkronisasi"],
     };
     const [t, s] = titles[view] || titles.dashboard;
     document.getElementById("topbar-title").textContent = t;
@@ -318,9 +361,9 @@ const App = (() => {
     else if (currentView === "settings") renderSettings(container);
   }
 
-  // ==================== VIEW 1: DASHBOARD & SLA MONITOR ====================
+  // ==================== VIEW 1: DASHBOARD (PINTEREST ROYAL-BLUE CLEAN STYLE) ====================
   function renderDashboard(container) {
-    const { orders, settings } = CKB_DB.getState();
+    const { orders, customers, settings } = CKB_DB.getState();
     const slaDays = settings.business.slaDays || 7;
     const today = todayStr(0);
     const thisMonthPrefix = today.slice(0, 7);
@@ -329,18 +372,16 @@ const App = (() => {
     const activePickup = active.filter((o) => o.order_type === "pickup").length;
     const activeDropoff = active.filter((o) => o.order_type === "dropoff").length;
 
-    const todayJemput = orders.filter(
-      (o) => o.order_type === "pickup" && o.status === "menunggu_jemput" && o.pickup_date === today
-    );
-    const todayAntar = orders.filter(
+    const courierActive = orders.filter(
       (o) =>
         o.order_type === "pickup" &&
-        ["siap_antar", "sedang_diantar"].includes(o.status) &&
-        (o.delivery_date === today || !o.delivery_date)
+        ["menunggu_jemput", "dijemput", "siap_antar", "sedang_diantar"].includes(o.status)
     );
+    const countJemput = courierActive.filter((o) => ["menunggu_jemput", "dijemput"].includes(o.status)).length;
+    const countAntar = courierActive.filter((o) => ["siap_antar", "sedang_diantar"].includes(o.status)).length;
 
     const monthPaid = orders.filter(
-      (o) => o.payment_status === "paid" && String(o.paid_at || o.created_at).startsWith(thisMonthPrefix)
+      (o) => !o.is_warranty_order && o.payment_status === "paid" && String(o.paid_at || o.created_at).startsWith(thisMonthPrefix)
     );
     const omzetBulan = monthPaid.reduce((s, o) => s + (Number(o.total) || 0), 0);
 
@@ -353,164 +394,190 @@ const App = (() => {
       (o) => o.order_type === "dropoff" && o.status === "siap_diambil"
     );
 
-    // Sort active orders by longest elapsed days first
     const slaSorted = [...active]
       .map((o) => ({ order: o, sla: calcOrderDuration(o, slaDays) }))
       .sort((a, b) => b.sla.days - a.sla.days);
 
     container.innerHTML = `
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Pesanan Aktif</span>
-            <span class="kpi-icon kpi-icon--blue">🧺</span>
+      <!-- ROYAL BLUE HERO SUMMARY BANNER -->
+      <section class="hero-banner">
+        <div class="hero-main">
+          <div class="hero-eyebrow">Omzet Lunas Bulan Ini</div>
+          <div class="hero-amount">${formatRupiah(omzetBulan)}</div>
+          <div class="hero-meta-row">
+            <span class="hero-pill">${active.length} Pesanan Aktif</span>
+            <span class="hero-pill">Belum Bayar ${formatRupiah(totalUnpaid)}</span>
           </div>
-          <div class="kpi-value">${active.length}</div>
-          <div class="kpi-sub">${activePickup} Antar-Jemput • ${activeDropoff} Datang Langsung</div>
         </div>
-
-        <div class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Jadwal Kurir Hari Ini</span>
-            <span class="kpi-icon kpi-icon--aqua">🚚</span>
+        <div class="hero-right">
+          <button type="button" class="hero-cta-pill" id="dash-hero-new">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Pesanan Baru</span>
+          </button>
+          <div class="hero-mini-stats">
+            <span><strong>${activePickup}</strong> Antar-Jemput</span>
+            <span><strong>${activeDropoff}</strong> Datang Langsung</span>
           </div>
-          <div class="kpi-value">${todayJemput.length + todayAntar.length}</div>
-          <div class="kpi-sub">${todayJemput.length} Jemput • ${todayAntar.length} Siap Antar</div>
         </div>
+      </section>
 
-        <div class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Omzet Lunas Bulan Ini</span>
-            <span class="kpi-icon kpi-icon--green">💰</span>
+      <!-- 4 AIRY QUICK ACTION TILES -->
+      <section class="quick-tiles">
+        <button type="button" class="quick-tile" id="qt-new-order">
+          <div class="quick-tile-icon qt--blue">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           </div>
-          <div class="kpi-value">${formatRupiah(omzetBulan)}</div>
-          <div class="kpi-sub">${monthPaid.length} pesanan lunas bulan ini</div>
-        </div>
+          <div class="quick-tile-title">Pesan Baru</div>
+          <div class="quick-tile-sub">Entri cepat</div>
+        </button>
 
-        <div class="kpi-card">
-          <div class="kpi-head">
-            <span class="kpi-label">Tagihan Belum Bayar</span>
-            <span class="kpi-icon kpi-icon--amber">⏳</span>
+        <button type="button" class="quick-tile" id="qt-schedule">
+          <div class="quick-tile-icon qt--sky">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17h4V5H2v12h3"/><path d="M14 9h4l4 4v4h-3"/><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
           </div>
-          <div class="kpi-value">${formatRupiah(totalUnpaid)}</div>
-          <div class="kpi-sub">${unpaidMeasured.length} pesanan (bayar saat diantar/diambil)</div>
-        </div>
-      </div>
+          <div class="quick-tile-title">Kurir (${courierActive.length})</div>
+          <div class="quick-tile-sub">${countJemput} jemput · ${countAntar} antar</div>
+        </button>
 
+        <button type="button" class="quick-tile" id="qt-customers">
+          <div class="quick-tile-icon qt--purple">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </div>
+          <div class="quick-tile-title">Pelanggan</div>
+          <div class="quick-tile-sub">${customers.length} tersimpan</div>
+        </button>
+
+        <button type="button" class="quick-tile" id="qt-reports">
+          <div class="quick-tile-icon qt--green">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/></svg>
+          </div>
+          <div class="quick-tile-title">Laporan</div>
+          <div class="quick-tile-sub">Omzet &amp; CSV</div>
+        </button>
+      </section>
+
+      <!-- SOFT BLUE / MINT HIGHLIGHT STRIP -->
       ${
         dropoffReadyToNotify.length > 0
-          ? `
-        <div class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">🔔 Datang Langsung — Siap Diambil (${dropoffReadyToNotify.length})</h2>
-            <span class="badge badge--teal">Kirim Notifikasi WA Pelanggan</span>
-          </div>
-          <div class="panel-body" style="display:flex; flex-direction:column; gap:10px;">
-            ${dropoffReadyToNotify
+          ? dropoffReadyToNotify
               .map(
                 (o) => `
-              <div class="alert-box alert-box--wa">
-                <div>
-                  <strong>${esc(o.customer_name)}</strong> <span class="mono" style="font-size:12px;">(${esc(o.order_number)})</span>
-                  <div style="font-size:12.5px; margin-top:2px;">
-                    Total: <strong>${formatRupiah(o.total)}</strong> • ${
-                      o.ready_notified_at
-                        ? `✅ Sudah dinotifikasi pada ${formatDateID(o.ready_notified_at, true)}`
-                        : `⚠️ <strong>Belum dikirim notifikasi WA</strong>`
-                    }
+              <div class="feature-strip feature-strip--wa">
+                <div class="feature-strip-left">
+                  <div class="feature-strip-icon">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+                  </div>
+                  <div>
+                    <div class="feature-strip-title">Siap Diambil — ${esc(o.customer_name)} (${esc(getShortTagCode(o))})</div>
+                    <div class="feature-strip-sub">
+                      ${formatRupiah(o.total)} · ${
+                        o.ready_notified_at
+                          ? `Sudah dinotifikasi ${formatDateID(o.ready_notified_at, true)}`
+                          : "Belum dikirim notifikasi WA siap diambil"
+                      }
+                    </div>
                   </div>
                 </div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                  <button type="button" class="btn btn-wa btn-sm" data-notify-pickup="${esc(o.id)}">
-                    💬 Kirim Notif WA Siap Diambil
-                  </button>
-                  <button type="button" class="btn btn-secondary btn-sm" data-open-order="${esc(o.id)}">
-                    Detail
-                  </button>
+                  <button type="button" class="btn btn-wa btn-sm btn-pill" data-notify-pickup="${esc(o.id)}">Kirim Notif WA</button>
+                  <button type="button" class="btn btn-secondary btn-sm btn-pill" data-open-order="${esc(o.id)}">Detail</button>
                 </div>
               </div>
             `
               )
-              .join("")}
-          </div>
-        </div>
-      `
-          : ""
+              .join("")
+          : `
+            <div class="feature-strip">
+              <div class="feature-strip-left">
+                <div class="feature-strip-icon">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17h4V5H2v12h3"/><path d="M14 9h4l4 4v4h-3"/><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
+                </div>
+                <div>
+                  <div class="feature-strip-title">Gratis Antar-Jemput Pangkal Pinang</div>
+                  <div class="feature-strip-sub">${countJemput} jadwal jemput &amp; ${countAntar} siap antar menunggu kurir</div>
+                </div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm btn-pill" id="dash-strip-schedule">Buka Jadwal →</button>
+            </div>
+          `
       }
 
+      <!-- AIRY 2-COLUMN SPLIT: MONITOR DURASI + AGENDA KURIR -->
       <div class="dashboard-split">
-        <div class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">⏱️ Monitor Durasi Pengerjaan (Target ${slaDays} Hari)</h2>
-            <button type="button" class="btn btn-secondary btn-sm" id="dash-go-orders">Semua Pesanan →</button>
+        <div>
+          <div class="section-head">
+            <h2 class="section-title">Monitor Durasi (${slaDays} Hari)</h2>
+            <button type="button" class="section-link" id="dash-go-orders">Lihat Semua →</button>
           </div>
-          <div class="panel-body">
+          <div class="clean-list-card">
             ${
               slaSorted.length === 0
                 ? `<div class="empty-state">
-                    <div class="empty-icon">✨</div>
                     <div class="empty-title">Belum ada pesanan aktif</div>
-                    <div class="empty-sub">Klik "+ Pesanan Baru" untuk mulai mencatat order karpet.</div>
+                    <div class="empty-sub">Klik "+ Pesanan Baru" untuk mulai mencatat pesanan karpet.</div>
                   </div>`
-                : `<div class="sla-list">
-                    ${slaSorted
-                      .map(({ order: o, sla }) => {
-                        const st = getStatusMeta(o.status, o.order_type);
-                        return `
-                        <div class="sla-item sla-item--${sla.level}" data-open-order="${esc(o.id)}">
-                          <div class="sla-top">
-                            <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-                              <span class="tag-code-pill ${o.is_warranty_order ? "tag-code-pill--garansi" : ""}">🏷️ ${esc(getShortTagCode(o))}</span>
-                              <strong>${esc(o.customer_name)}</strong>
-                              <span class="mono" style="font-size:11.5px; color:var(--ink-500);">${esc(o.order_number)}</span>
+                : slaSorted
+                    .map(({ order: o, sla }) => {
+                      const st = getStatusMeta(o.status, o.order_type);
+                      const tagCode = getShortTagCode(o);
+                      const avatarCls = o.is_warranty_order
+                        ? "qt--purple"
+                        : sla.level === "danger"
+                        ? "badge--red"
+                        : sla.level === "warn"
+                        ? "qt--amber"
+                        : "qt--blue";
+                      const dayColor =
+                        sla.level === "danger"
+                          ? "var(--red-600)"
+                          : sla.level === "warn"
+                          ? "var(--amber-600)"
+                          : "var(--cobalt-500)";
+                      return `
+                        <div class="clean-row" data-open-order="${esc(o.id)}">
+                          <div class="clean-row-avatar ${avatarCls}">
+                            <span>${esc(tagCode)}</span>
+                          </div>
+                          <div class="clean-row-body">
+                            <div class="clean-row-title">
+                              <span>${esc(o.customer_name)}</span>
+                              ${o.is_warranty_order ? `<span class="badge badge--purple">Garansi</span>` : ""}
                             </div>
-                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                              ${o.is_warranty_order ? `<span class="badge badge--purple">🛡️ Garansi Gratis</span>` : ""}
-                              <span class="type-pill type-pill--${o.order_type}">
-                                ${o.order_type === "pickup" ? "🚚 Antar-Jemput" : "🏠 Datang Langsung"}
-                              </span>
-                              <span class="badge badge--${st.color}">${esc(st.label)}</span>
+                            <div class="clean-row-sub">
+                              ${o.order_type === "pickup" ? "Antar-Jemput" : "Datang Langsung"} · ${esc(st.label)}
+                            </div>
+                            <div class="sla-bar-track">
+                              <div class="sla-bar-fill sla-bar-fill--${sla.level}" style="width:${sla.pct}%"></div>
                             </div>
                           </div>
-                          <div class="sla-bar-track">
-                            <div class="sla-bar-fill sla-bar-fill--${sla.level}" style="width:${sla.pct}%"></div>
-                          </div>
-                          <div class="sla-meta">
-                            <span style="font-weight:700; color:${
-                              sla.level === "danger"
-                                ? "var(--red-600)"
-                                : sla.level === "warn"
-                                ? "var(--amber-600)"
-                                : "var(--ink-700)"
-                            }">${esc(sla.label)}</span>
-                            <span>
-                              📷 ${(o.photos || []).length} foto •
+                          <div class="clean-row-right">
+                            <div class="clean-row-val">
                               ${
                                 o.is_warranty_order
-                                  ? `<strong style="color:var(--purple-600);">GRATIS (Garansi)</strong>`
+                                  ? `<span style="color:var(--purple-600);">GRATIS</span>`
                                   : o.is_measured
-                                  ? `<strong>${formatRupiah(o.total)}</strong>`
-                                  : `<span style="color:var(--amber-600); font-weight:700;">Belum diukur</span>`
+                                  ? formatRupiah(o.total)
+                                  : `<span style="color:var(--amber-600); font-size:13px;">Belum Ukur</span>`
                               }
-                            </span>
+                            </div>
+                            <div class="clean-row-meta" style="color:${dayColor}; font-weight:700;">
+                              ${esc(sla.shortLabel || sla.label)}
+                            </div>
                           </div>
                         </div>
                       `;
-                      })
-                      .join("")}
-                  </div>`
+                    })
+                    .join("")
             }
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">🚚 Agenda Antar-Jemput</h2>
-            <button type="button" class="btn btn-secondary btn-sm" id="dash-go-schedule">Mode Kurir →</button>
+        <div>
+          <div class="section-head">
+            <h2 class="section-title">Agenda Antar-Jemput</h2>
+            <button type="button" class="section-link" id="dash-go-schedule">Mode Kurir →</button>
           </div>
-          <div class="panel-body">
-            ${renderDashAgenda(orders, settings)}
-          </div>
+          ${renderDashAgenda(orders, settings)}
         </div>
       </div>
     `;
@@ -521,6 +588,16 @@ const App = (() => {
     container.querySelectorAll("[data-notify-pickup]").forEach((el) => {
       el.addEventListener("click", () => sendDropoffReadyNotification(el.dataset.notifyPickup));
     });
+
+    const heroNew = document.getElementById("dash-hero-new");
+    if (heroNew) heroNew.addEventListener("click", () => openNewOrderModal());
+    document.getElementById("qt-new-order").addEventListener("click", () => openNewOrderModal());
+    document.getElementById("qt-schedule").addEventListener("click", () => switchView("schedule"));
+    document.getElementById("qt-customers").addEventListener("click", () => switchView("customers"));
+    document.getElementById("qt-reports").addEventListener("click", () => switchView("reports"));
+
+    const stripSch = document.getElementById("dash-strip-schedule");
+    if (stripSch) stripSch.addEventListener("click", () => switchView("schedule"));
     const goOrd = document.getElementById("dash-go-orders");
     if (goOrd) goOrd.addEventListener("click", () => switchView("orders"));
     const goSch = document.getElementById("dash-go-schedule");
@@ -538,15 +615,16 @@ const App = (() => {
 
     if (courierOrders.length === 0) {
       return `
-        <div class="empty-state">
-          <div class="empty-icon">🚚</div>
-          <div class="empty-title">Jadwal antar-jemput kosong</div>
-          <div class="empty-sub">Semua jadwal jemput & antar sudah selesai.</div>
+        <div class="clean-list-card">
+          <div class="empty-state">
+            <div class="empty-title">Jadwal kurir kosong</div>
+            <div class="empty-sub">Semua jadwal jemput &amp; antar sudah selesai.</div>
+          </div>
         </div>
       `;
     }
 
-    return `<div class="sla-list">
+    return `<div class="clean-list-card">
       ${courierOrders
         .map((o) => {
           const isJemput = ["menunggu_jemput", "dijemput"].includes(o.status);
@@ -556,23 +634,28 @@ const App = (() => {
             ? WA_TEMPLATES.kurirJemput(o, settings.business)
             : WA_TEMPLATES.kurirAntar(o, settings.business);
           return `
-            <div class="sla-item" style="cursor:default;">
-              <div class="sla-top">
-                <span class="badge ${isJemput ? "badge--blue" : "badge--green"}">
-                  ${isJemput ? "📥 JEMPUT" : "📤 ANTAR"} ${timeLabel ? "• " + esc(timeLabel) : ""}
-                </span>
-                <span style="font-size:12px; color:var(--ink-500);">${dateLabel ? formatDateID(dateLabel) : "Jadwal fleksibel"}</span>
+            <div class="clean-row" style="cursor:default; align-items:flex-start;">
+              <div class="clean-row-avatar ${isJemput ? "qt--blue" : "qt--green"}">
+                <span>${esc(getShortTagCode(o))}</span>
               </div>
-              <div style="font-weight:800; font-size:14px; margin-bottom:2px;">${esc(o.customer_name)}</div>
-              <div style="font-size:12.5px; color:var(--ink-500); margin-bottom:10px;">${esc(o.customer_address || "-")}</div>
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <a class="btn btn-wa btn-sm" href="${buildWALink(o.customer_phone, waMsg)}" target="_blank" rel="noopener">💬 WA Kurir</a>
-                ${
-                  o.shareloc_url
-                    ? `<a class="btn btn-secondary btn-sm" href="${esc(o.shareloc_url)}" target="_blank" rel="noopener">📍 Shareloc</a>`
-                    : ""
-                }
-                <button type="button" class="btn btn-ghost btn-sm" data-open-order="${esc(o.id)}">Detail</button>
+              <div class="clean-row-body">
+                <div class="clean-row-title">
+                  <span>${esc(o.customer_name)}</span>
+                  <span class="badge ${isJemput ? "badge--blue" : "badge--green"}">${isJemput ? "Jemput" : "Antar"}</span>
+                </div>
+                <div class="clean-row-sub">${esc(o.customer_address || "-")}</div>
+                <div style="font-size:12px; color:var(--ink-500); margin-top:4px;">
+                  ${dateLabel ? formatDateID(dateLabel) : "Fleksibel"}${timeLabel ? " · Pukul " + esc(timeLabel) : ""}
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                  <a class="btn btn-wa btn-sm btn-pill" ${waLinkAttrs(o.customer_phone, waMsg)}>Chat WA</a>
+                  ${
+                    o.shareloc_url
+                      ? `<a class="btn btn-soft btn-sm btn-pill" href="${esc(o.shareloc_url)}" target="_blank" rel="noopener">Shareloc</a>`
+                      : ""
+                  }
+                  <button type="button" class="btn btn-ghost btn-sm" data-open-order="${esc(o.id)}">Detail</button>
+                </div>
               </div>
             </div>
           `;
@@ -631,7 +714,7 @@ const App = (() => {
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel desktop-table-only">
         <div class="table-wrap">
           ${
             filtered.length === 0
@@ -667,30 +750,30 @@ const App = (() => {
                         return `
                           <tr data-row-order="${esc(o.id)}">
                             <td>
-                              <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
-                                <span class="tag-code-pill ${o.is_warranty_order ? "tag-code-pill--garansi" : ""}">🏷️ ${esc(getShortTagCode(o))}</span>
+                              <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
+                                <span class="tag-code-pill ${o.is_warranty_order ? "tag-code-pill--garansi" : ""}">${esc(getShortTagCode(o))}</span>
                               </div>
                               <div class="mono" style="font-size:11.5px; font-weight:700; color:var(--cobalt-600);">${esc(o.order_number)}</div>
-                              <div style="font-size:11px; color:var(--ink-500);">${formatDateID(o.created_at)}</div>
+                              <div style="font-size:11.5px; color:var(--ink-500);">${formatDateID(o.created_at)}</div>
                             </td>
                             <td>
                               <div style="font-weight:700;">${esc(o.customer_name)}</div>
-                              <div style="font-size:12px; color:var(--ink-500);">${esc(formatPhoneDisplay(o.customer_phone))}</div>
+                              <div style="font-size:12.5px; color:var(--ink-500);">${esc(formatPhoneDisplay(o.customer_phone))}</div>
                             </td>
                             <td>
                               <span class="type-pill type-pill--${o.order_type}">
-                                ${o.order_type === "pickup" ? "🚚 Antar-Jemput" : "🏠 Datang Langsung"}
+                                ${o.order_type === "pickup" ? "Antar-Jemput" : "Datang Langsung"}
                               </span>
                               ${
                                 o.area === "luar_pangkalpinang"
-                                  ? `<div style="font-size:11px; color:var(--amber-600); font-weight:700; margin-top:3px;">Luar Pangkal Pinang</div>`
+                                  ? `<div style="font-size:11.5px; color:var(--amber-600); font-weight:700; margin-top:4px;">Luar Pangkal Pinang</div>`
                                   : ""
                               }
                             </td>
                             <td>
                               <span class="badge badge--${st.color}">${esc(st.label)}</span>
-                              <div style="font-size:11.5px; color:var(--ink-500); margin-top:3px;">
-                                📷 ${(o.photos || []).length} foto • ${
+                              <div style="font-size:12px; color:var(--ink-500); margin-top:4px;">
+                                ${(o.photos || []).length} foto · ${
                                   o.is_measured ? `${(o.items || []).length} item` : `Est. ${o.estimated_carpet_count || 1} karpet`
                                 }
                               </div>
@@ -700,18 +783,18 @@ const App = (() => {
                               ${
                                 o.is_warranty_order
                                   ? `<div style="font-weight:800; color:var(--purple-600);">Rp 0 (GRATIS)</div>
-                                     <span class="badge badge--purple" style="margin-top:3px;">🛡️ Garansi Cuci Ulang</span>`
+                                     <span class="badge badge--purple" style="margin-top:4px;">Garansi Cuci Ulang</span>`
                                   : o.is_measured
                                   ? `<div style="font-weight:800;">${formatRupiah(o.total)}</div>
-                                     <span class="badge ${o.payment_status === "paid" ? "badge--green" : "badge--amber"}" style="margin-top:3px;">
-                                       ${o.payment_status === "paid" ? "Lunas • " + (o.payment_method || "").toUpperCase() : "Belum Bayar"}
+                                     <span class="badge ${o.payment_status === "paid" ? "badge--green" : "badge--amber"}" style="margin-top:4px;">
+                                       ${o.payment_status === "paid" ? "Lunas · " + (o.payment_method || "").toUpperCase() : "Belum Bayar"}
                                      </span>`
                                   : `<span class="badge badge--amber">Menunggu Ukur</span>`
                               }
                             </td>
                             <td style="text-align:right; white-space:nowrap;">
-                              <button type="button" class="btn btn-secondary btn-sm" data-btn-tag="${esc(o.id)}" title="Lihat &amp; Cetak Tag Karpet">🏷️ Tag</button>
-                              <button type="button" class="btn btn-secondary btn-sm" data-btn-nota="${esc(o.id)}">🧾 Nota</button>
+                              <button type="button" class="btn btn-soft btn-sm" data-btn-tag="${esc(o.id)}" title="Lihat &amp; Cetak Tag Karpet">Tag</button>
+                              <button type="button" class="btn btn-secondary btn-sm" data-btn-nota="${esc(o.id)}">Nota</button>
                               <button type="button" class="btn btn-primary btn-sm" data-btn-detail="${esc(o.id)}">Detail</button>
                             </td>
                           </tr>
@@ -722,6 +805,61 @@ const App = (() => {
                 </table>`
           }
         </div>
+      </div>
+
+      <!-- CLEAN FINORA-STYLE MOBILE CARD LIST FOR HP / APK -->
+      <div class="clean-list-card mobile-cards-only">
+        ${
+          filtered.length === 0
+            ? `<div class="empty-state">
+                <div class="empty-title">Tidak ada pesanan yang cocok</div>
+                <div class="empty-sub">Coba ubah filter atau tambah pesanan baru.</div>
+                <button type="button" class="btn btn-primary btn-sm btn-pill" id="empty-new-order-mob">＋ Pesanan Baru</button>
+              </div>`
+            : filtered
+                .map((o) => {
+                  const st = getStatusMeta(o.status, o.order_type);
+                  const sla = calcOrderDuration(o, slaDays);
+                  const tagCode = getShortTagCode(o);
+                  const avatarCls = o.is_warranty_order
+                    ? "qt--purple"
+                    : o.order_type === "pickup"
+                    ? "qt--blue"
+                    : "qt--green";
+                  return `
+                    <div class="clean-row" data-row-order="${esc(o.id)}">
+                      <div class="clean-row-avatar ${avatarCls}">${esc(tagCode)}</div>
+                      <div class="clean-row-body">
+                        <div class="clean-row-title">
+                          <span>${esc(o.customer_name)}</span>
+                        </div>
+                        <div class="clean-row-sub">
+                          ${esc(st.label)} · ${o.order_type === "pickup" ? "Antar-Jemput" : "Datang Langsung"}
+                        </div>
+                        <div style="display:flex; gap:6px; margin-top:8px;">
+                          <button type="button" class="btn btn-soft btn-sm btn-pill" data-btn-tag="${esc(o.id)}">Tag</button>
+                          <button type="button" class="btn btn-secondary btn-sm btn-pill" data-btn-nota="${esc(o.id)}">Nota</button>
+                        </div>
+                      </div>
+                      <div class="clean-row-right">
+                        <div class="clean-row-val">
+                          ${
+                            o.is_warranty_order
+                              ? `<span style="color:var(--purple-600);">GRATIS</span>`
+                              : o.is_measured
+                              ? formatRupiah(o.total)
+                              : `<span style="color:var(--amber-600); font-size:12.5px;">Ukur dulu</span>`
+                          }
+                        </div>
+                        <div class="clean-row-meta">
+                          ${sla.level === "done" ? "Selesai" : esc(sla.shortLabel || sla.label)}
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")
+        }
       </div>
     `;
 
@@ -761,6 +899,8 @@ const App = (() => {
     });
     const emptyBtn = document.getElementById("empty-new-order");
     if (emptyBtn) emptyBtn.addEventListener("click", () => openNewOrderModal());
+    const emptyMobBtn = document.getElementById("empty-new-order-mob");
+    if (emptyMobBtn) emptyMobBtn.addEventListener("click", () => openNewOrderModal());
   }
 
   // ==================== VIEW 3: COURIER SCHEDULE (ANTAR-JEMPUT) ====================
@@ -880,7 +1020,7 @@ const App = (() => {
                       </div>
 
                       <div class="courier-actions">
-                        <a class="btn btn-wa" href="${buildWALink(o.customer_phone, waText)}" target="_blank" rel="noopener">
+                        <a class="btn btn-wa" ${waLinkAttrs(o.customer_phone, waText)}>
                           💬 Chat WA ${isJemput ? "Jemput" : "Antar"}
                         </a>
                         ${
@@ -1018,12 +1158,11 @@ const App = (() => {
         <button type="button" class="btn btn-primary" id="btn-add-customer">＋ Pelanggan Baru</button>
       </div>
 
-      <div class="panel">
+      <div class="panel desktop-table-only">
         <div class="table-wrap">
           ${
             filtered.length === 0
               ? `<div class="empty-state">
-                  <div class="empty-icon">👥</div>
                   <div class="empty-title">Belum ada data pelanggan</div>
                   <div class="empty-sub">Pelanggan otomatis tersimpan setiap kali kamu membuat pesanan baru.</div>
                 </div>`
@@ -1045,38 +1184,38 @@ const App = (() => {
                         return `
                           <tr data-row-cust="${esc(c.id)}">
                             <td>
-                              <div style="font-weight:800;">${esc(c.name)}</div>
-                              <div style="font-size:12px; color:var(--ink-500);">${esc(formatPhoneDisplay(c.phone))}</div>
+                              <div style="font-weight:700;">${esc(c.name)}</div>
+                              <div style="font-size:12.5px; color:var(--ink-500);">${esc(formatPhoneDisplay(c.phone))}</div>
                               ${
                                 st.count >= 2
-                                  ? `<span class="badge badge--blue" style="margin-top:4px;">⭐ Repeat (${st.count}×)</span>`
+                                  ? `<span class="badge badge--blue" style="margin-top:4px;">Repeat (${st.count}×)</span>`
                                   : ""
                               }
                             </td>
                             <td>
-                              <div style="font-size:13px; max-width:300px;">${esc(c.address || "-")}</div>
-                              <div style="font-size:11.5px; color:var(--ink-500); margin-top:2px;">
-                                ${c.area === "luar_pangkalpinang" ? "⚠️ Luar Pangkal Pinang" : "📍 Pangkal Pinang"}
-                                ${shareCount > 0 ? ` • 🗺️ ${shareCount} Shareloc tersimpan` : ""}
+                              <div style="font-size:13.5px; max-width:300px;">${esc(c.address || "-")}</div>
+                              <div style="font-size:12px; color:var(--ink-500); margin-top:3px;">
+                                ${c.area === "luar_pangkalpinang" ? "Luar Pangkal Pinang" : "Pangkal Pinang"}
+                                ${shareCount > 0 ? ` · ${shareCount} Shareloc` : ""}
                               </div>
                             </td>
                             <td>
-                              <div style="font-weight:800;">${st.count} pesanan • ${formatRupiah(st.spent)}</div>
-                              <div style="font-size:11.5px; color:var(--ink-500);">
-                                ${st.lastDate ? "Terakhir: " + formatDateID(st.lastDate) : "Belum ada transaksi"}
+                              <div style="font-weight:800;">${st.count} pesanan · ${formatRupiah(st.spent)}</div>
+                              <div style="font-size:12px; color:var(--ink-500);">
+                                ${st.lastDate ? "Terakhir " + formatDateID(st.lastDate) : "Belum ada transaksi"}
                               </div>
                             </td>
                             <td>
                               ${
                                 c.gmaps_discount_claimed
-                                  ? `<span class="badge badge--green">✅ Diskon GMaps Sudah Diklaim</span>`
+                                  ? `<span class="badge badge--green">Diskon GMaps Diklaim</span>`
                                   : c.gmaps_reviewed
-                                  ? `<span class="badge badge--amber">⭐ Sudah Review (Siap Klaim 10%)</span>`
-                                  : `<span class="badge badge--slate">Belum Review GMaps</span>`
+                                  ? `<span class="badge badge--amber">Siap Klaim 10%</span>`
+                                  : `<span class="badge badge--slate">Belum Review</span>`
                               }
                             </td>
                             <td style="text-align:right; white-space:nowrap;">
-                              <button type="button" class="btn btn-secondary btn-sm" data-cust-detail="${esc(c.id)}">Histori</button>
+                              <button type="button" class="btn btn-soft btn-sm" data-cust-detail="${esc(c.id)}">Histori</button>
                               <button type="button" class="btn btn-primary btn-sm" data-cust-order="${esc(c.id)}">＋ Pesan</button>
                             </td>
                           </tr>
@@ -1087,6 +1226,35 @@ const App = (() => {
                 </table>`
           }
         </div>
+      </div>
+
+      <div class="clean-list-card mobile-cards-only">
+        ${
+          filtered.length === 0
+            ? `<div class="empty-state">
+                <div class="empty-title">Belum ada data pelanggan</div>
+                <div class="empty-sub">Pelanggan otomatis tersimpan saat buat pesanan.</div>
+              </div>`
+            : filtered
+                .map((c) => {
+                  const st = statsByCust[c.id] || { count: 0, spent: 0, lastDate: "", sqm: 0 };
+                  const init = getShortCustomerName(c.name).slice(0, 2);
+                  return `
+                    <div class="clean-row" data-row-cust="${esc(c.id)}">
+                      <div class="clean-row-avatar qt--blue" style="font-family:var(--font-sans); font-size:14px;">${esc(init)}</div>
+                      <div class="clean-row-body">
+                        <div class="clean-row-title">${esc(c.name)}</div>
+                        <div class="clean-row-sub">${esc(formatPhoneDisplay(c.phone))} · ${st.count} pesanan</div>
+                      </div>
+                      <div class="clean-row-right">
+                        <div class="clean-row-val">${formatRupiah(st.spent)}</div>
+                        <button type="button" class="btn btn-soft btn-sm btn-pill" style="margin-top:4px;" data-cust-order="${esc(c.id)}">＋ Pesan</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")
+        }
       </div>
     `;
 
@@ -1348,7 +1516,7 @@ const App = (() => {
           <div id="bank-list" style="display:flex; flex-direction:column; gap:10px; margin-bottom:18px;">
             ${
               (biz.bankAccounts || []).length === 0
-                ? `<div class="alert-box alert-box--info">Belum ada nomor rekening tersimpan. Klik <strong>"+ Tambah Rekening"</strong> untuk menambahkan rekening BCA / BRI / Mandiri agar otomatis tampil di Nota Digital &amp; pesan WA.</div>`
+                ? `<div class="alert-box alert-box--info"><div>Belum ada nomor rekening tersimpan. Klik <strong>"+ Tambah Rekening"</strong> untuk menambahkan rekening BCA / BRI / Mandiri agar otomatis tampil di Nota Digital &amp; pesan WA.</div></div>`
                 : (biz.bankAccounts || [])
                     .map(
                       (acc, idx) => `
@@ -1446,6 +1614,14 @@ const App = (() => {
               <div class="form-group">
                 <label class="form-label">Sosial Media</label>
                 <input class="form-control" name="social" value="${esc(biz.social)}" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Aplikasi WhatsApp di HP Android</label>
+                <select class="form-control" name="waApp">
+                  <option value="business" ${(biz.waApp || "business") === "business" ? "selected" : ""}>WhatsApp Business (Rekomendasi)</option>
+                  <option value="standard" ${biz.waApp === "standard" ? "selected" : ""}>WhatsApp Biasa / Standar</option>
+                </select>
+                <div class="form-hint">Di HP Android langsung membuka WhatsApp Business (di PC/iPhone ikut akun WA Web yang login).</div>
               </div>
               <div class="form-group">
                 <label class="form-label">Target Durasi Pengerjaan (Hari)</label>
@@ -1615,6 +1791,7 @@ const App = (() => {
       st.business.phone = normalizePhoneWA(st.business.phoneDisplay);
       st.business.address = fd.get("address").trim();
       st.business.social = fd.get("social").trim();
+      st.business.waApp = fd.get("waApp") || "business";
       st.business.slaDays = Math.max(1, Number(fd.get("slaDays")) || 7);
       st.business.warrantyText = fd.get("warrantyText").trim();
       st.business.reviewPromoText = fd.get("reviewPromoText").trim();
@@ -2599,8 +2776,8 @@ const App = (() => {
     );
     const isMusholaPreset = Number(o.discount_percent) === 10 && /mushola|masjid/i.test(o.discount_label || "");
 
-    const waJemput = buildWALink(o.customer_phone, WA_TEMPLATES.kurirJemput(o, settings.business));
-    const waAntar = buildWALink(o.customer_phone, WA_TEMPLATES.kurirAntar(o, settings.business));
+    const waJemputAttrs = waLinkAttrs(o.customer_phone, WA_TEMPLATES.kurirJemput(o, settings.business));
+    const waAntarAttrs = waLinkAttrs(o.customer_phone, WA_TEMPLATES.kurirAntar(o, settings.business));
 
     openModal(
       `
@@ -2701,8 +2878,8 @@ const App = (() => {
               }
               ${
                 isPickup
-                  ? `<a class="btn btn-wa btn-sm" href="${waJemput}" target="_blank" rel="noopener">💬 WA Jemput</a>
-                     <a class="btn btn-wa btn-sm" href="${waAntar}" target="_blank" rel="noopener">💬 WA Antar</a>`
+                  ? `<a class="btn btn-wa btn-sm" ${waJemputAttrs}>💬 WA Jemput</a>
+                     <a class="btn btn-wa btn-sm" ${waAntarAttrs}>💬 WA Antar</a>`
                   : `<button type="button" class="btn btn-wa btn-sm" id="od-wa-siap-quick">💬 WA Siap Diambil</button>`
               }
             </div>
@@ -3333,7 +3510,7 @@ const App = (() => {
     const order = orders.find((o) => o.id === orderId);
     if (!order) return;
     const msg = WA_TEMPLATES.siapDiambil(order, settings.business);
-    window.open(buildWALink(order.customer_phone, msg), "_blank", "noopener");
+    openWaLink(order.customer_phone, msg);
     const updated = { ...order, ready_notified_at: new Date().toISOString() };
     await CKB_DB.saveOrder(updated);
     toast(`Notifikasi WA siap diambil dibuka & dicatat untuk ${order.customer_name}`, "success");
@@ -3407,7 +3584,7 @@ const App = (() => {
     if (!order) return;
 
     const waText = WA_TEMPLATES.notaDigital(order, settings.business);
-    const waUrl = buildWALink(order.customer_phone, waText);
+    const waAttrs = waLinkAttrs(order.customer_phone, waText);
 
     openModal(
       `
@@ -3426,7 +3603,7 @@ const App = (() => {
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-secondary" id="nota-png-btn">🖼️ Unduh Gambar (PNG)</button>
           <button type="button" class="btn btn-primary" id="nota-share-btn">📤 Bagikan Gambar</button>
-          <a class="btn btn-wa" href="${waUrl}" target="_blank" rel="noopener">💬 Kirim Nota ke WA</a>
+          <a class="btn btn-wa" ${waAttrs}>💬 Kirim Nota ke WA</a>
         </div>
       </div>
       `,
@@ -3760,6 +3937,13 @@ const App = (() => {
 
     document.getElementById("btn-new-order-sidebar").addEventListener("click", () => openNewOrderModal());
     document.getElementById("btn-new-order-top").addEventListener("click", () => openNewOrderModal());
+    const bellBtn = document.getElementById("btn-alert-bell");
+    if (bellBtn) {
+      bellBtn.addEventListener("click", () => {
+        switchView("dashboard");
+        toast("Menampilkan pantauan durasi 7 hari & pengingat siap diambil", "info");
+      });
+    }
     document.getElementById("btn-refresh-data").addEventListener("click", async () => {
       await CKB_DB.refresh();
       renderCurrentView();

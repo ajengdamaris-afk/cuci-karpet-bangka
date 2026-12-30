@@ -54,6 +54,7 @@ const CKB_CONFIG = {
       bankAccounts: [],
       qrisImage: "",
       qrisNote: "",
+      waApp: "business",
     },
     shipping: {
       outsideMinOrder: 150000,
@@ -239,11 +240,25 @@ function calcOrderDuration(order, slaDays = 7) {
   };
 }
 
-function buildWALink(phone, message) {
+function isAndroidDevice() {
+  return /Android/i.test(navigator.userAgent || "");
+}
+
+function buildWALink(phone, message, waAppPref = "business") {
   const wa = normalizePhoneWA(phone);
   if (!wa) return "#";
+  const encoded = encodeURIComponent(message);
   // api.whatsapp.com/send avoids wa.me double-redirect UTF-8 issues on Windows/Mac PC
-  return `https://api.whatsapp.com/send?phone=${wa}&text=${encodeURIComponent(message)}`;
+  const webUrl = `https://api.whatsapp.com/send?phone=${wa}&text=${encoded}`;
+
+  // On Android devices, force WhatsApp Business (com.whatsapp.w4b) when preferred,
+  // with automatic fallback to api.whatsapp.com if WA Business is not installed.
+  if (isAndroidDevice() && waAppPref === "business") {
+    return `intent://send?phone=${wa}&text=${encoded}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(
+      webUrl
+    )};end`;
+  }
+  return webUrl;
 }
 
 function getShortTagCode(order) {
