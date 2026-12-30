@@ -298,7 +298,7 @@ const CKB_NOTA = (() => {
     const biz = settings.business || CKB_CONFIG.DEFAULT_SETTINGS.business;
     const isPickup = order.order_type === "pickup";
     const isGaransi = Boolean(order.is_warranty_order);
-    const logoImg = await loadImage("assets/logo.png");
+    const logoImg = (await loadImage("assets/icon-192.png")) || (await loadImage("assets/logo.png"));
     const qrisImg = !isGaransi && biz.qrisImage ? await loadImage(biz.qrisImage) : null;
 
     const W = 900;
@@ -690,9 +690,96 @@ const CKB_NOTA = (() => {
     return "downloaded";
   }
 
+  function isMobileDevice() {
+    return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+  }
+
+  async function preparePngFile(order, settings) {
+    const blob = await generatePngBlob(order, settings);
+    if (!blob) return null;
+    const filename = `Nota-${order.order_number}.png`;
+    const file = new File([blob], filename, { type: "image/png" });
+    return { blob, file, filename };
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  // Accepts optional pre-generated { blob, file, filename } so navigator.share()
+  // executes SYNCHRONOUSLY inside the user's tap gesture on Android APK/Chrome!
+  async function sendImageToWA(order, settings, captionText = "", prebuilt = null) {
+    const ready = prebuilt || (await preparePngFile(order, settings));
+    if (!ready || !ready.blob) return { method: "failed" };
+
+    const { blob, file, filename } = ready;
+
+    // 1. Di HP (Android APK / Chrome / iPhone): langsung share GAMBAR PNG + sapaan ke WhatsApp Business!
+    if (isMobileDevice() && typeof navigator.share === "function") {
+      // Try files + text together first (supported on Android Chrome / TWA + WhatsApp Business)
+      const shareBoth = captionText
+        ? { title: `Nota ${order.order_number}`, text: captionText, files: [file] }
+        : { title: `Nota ${order.order_number}`, files: [file] };
+
+      const canShareFiles =
+        typeof navigator.canShare !== "function" ||
+        navigator.canShare({ files: [file] }) ||
+        navigator.canShare(shareBoth);
+
+      if (canShareFiles) {
+        try {
+          await navigator.share(shareBoth);
+          return { method: "shared" };
+        } catch (err) {
+          if (err && err.name === "AbortError") return { method: "cancelled" };
+          // Some older Android builds reject files + text together -> copy text & share file only
+          try {
+            if (captionText && navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(captionText).catch(() => {});
+            }
+            await navigator.share({ files: [file] });
+            return { method: "shared_file_only" };
+          } catch (err2) {
+            if (err2 && err2.name === "AbortError") return { method: "cancelled" };
+          }
+        }
+      }
+
+      // Mobile fallback if WebView blocks Web Share API: download PNG image + open WA with caption
+      triggerBlobDownload(blob, filename);
+      return { method: "downloaded" };
+    }
+
+    // 2. Di PC / Laptop: salin Gambar Nota PNG langsung ke Clipboard (siap Cmd+V / Ctrl+V di chat WA)
+    let copied = false;
+    if (navigator.clipboard && window.ClipboardItem) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+
+    if (!copied) {
+      triggerBlobDownload(blob, filename);
+    }
+
+    return { method: copied ? "clipboard" : "downloaded" };
+  }
+
   return {
     renderHtml,
     downloadPng,
     sharePng,
+    preparePngFile,
+    sendImageToWA,
   };
 })();

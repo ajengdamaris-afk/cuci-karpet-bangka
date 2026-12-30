@@ -84,8 +84,41 @@ const App = (() => {
     document.getElementById("lightbox").classList.add("hidden");
   }
 
-  function openModal(html, size = "") {
+  function openModal(html, size = "", opts = {}) {
     const root = document.getElementById("modal-root");
+    const existingBackdrop = document.getElementById("active-modal-backdrop");
+    const prevScrollTop = opts.preserveScroll
+      ? document.querySelector("#active-modal-backdrop .modal-body")?.scrollTop || 0
+      : 0;
+
+    if (existingBackdrop && opts.preserveScroll) {
+      const box = existingBackdrop.querySelector(".modal-box");
+      if (box) {
+        box.className = `modal-box ${size ? "modal-box--" + size : ""}`;
+        box.style.animation = "none";
+        box.innerHTML = html;
+      } else {
+        root.innerHTML = `
+          <div class="modal-backdrop" id="active-modal-backdrop">
+            <div class="modal-box ${size ? "modal-box--" + size : ""}" role="dialog" aria-modal="true" style="animation:none;">
+              ${html}
+            </div>
+          </div>
+        `;
+      }
+      const newBody = document.querySelector("#active-modal-backdrop .modal-body");
+      if (newBody) {
+        newBody.scrollTop = prevScrollTop;
+        if (opts.scrollToSelector) {
+          const targetEl = newBody.querySelector(opts.scrollToSelector);
+          if (targetEl) {
+            setTimeout(() => targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" }), 40);
+          }
+        }
+      }
+      return;
+    }
+
     root.innerHTML = `
       <div class="modal-backdrop" id="active-modal-backdrop">
         <div class="modal-box ${size ? "modal-box--" + size : ""}" role="dialog" aria-modal="true">
@@ -2063,7 +2096,7 @@ const App = (() => {
     renderNewOrderModal();
   }
 
-  function renderNewOrderModal() {
+  function renderNewOrderModal(renderOpts = {}) {
     const { customers, settings } = CKB_DB.getState();
     const d = newOrderDraft;
     const isPickup = d.order_type === "pickup";
@@ -2074,6 +2107,25 @@ const App = (() => {
       isWarrantyOrder: isGaransi,
     });
     const isMusholaPreset = Number(d.discount_percent) === 10 && /mushola|masjid/i.test(d.discount_label || "");
+
+    const buildNoPricingHtml = () => {
+      const p = calcItemsPricing(d.items, d.area, d.order_type, d.discount_gmaps, 0, settings, null, {
+        discountPercent: d.discount_percent,
+        discountNominal: d.discount_nominal,
+        isWarrantyOrder: Boolean(d.is_warranty_order),
+      });
+      if (d.is_warranty_order) {
+        return `<div style="font-size:13px; color:#5b21b6; font-weight:700;">🛡️ Klaim Garansi Bersih — Pencucian Ulang &amp; Antar-Jemput Gratis</div>
+                <div style="font-size:18px; font-weight:800; color:#6d28d9;">Total: Rp 0 (GRATIS)</div>`;
+      }
+      return `<div style="font-size:13px; color:var(--ink-500);">
+                Subtotal: <strong>${formatRupiah(p.subtotal)}</strong>
+                ${p.discGmapsAmt > 0 ? ` • Diskon GMaps: <strong style="color:var(--green-600);">-${formatRupiah(p.discGmapsAmt)}</strong>` : ""}
+                ${p.discPctAmt > 0 ? ` • ${esc(d.discount_label || "Diskon Khusus")} (${d.discount_percent}%): <strong style="color:var(--green-600);">-${formatRupiah(p.discPctAmt)}</strong>` : ""}
+                ${d.order_type === "pickup" ? ` • Ongkir: <strong>${p.deliveryFee > 0 ? formatRupiah(p.deliveryFee) : "GRATIS"}</strong>` : ""}
+              </div>
+              <div style="font-size:18px; font-weight:800; color:var(--cobalt-600);">Total: ${formatRupiah(p.total)}</div>`;
+    };
 
     openModal(
       `
@@ -2229,7 +2281,7 @@ const App = (() => {
         ${
           d.measureNow
             ? `
-          <div style="margin-top:16px; border-top:1px solid var(--border); padding-top:16px;">
+          <div id="no-measure-section" style="margin-top:16px; border-top:1px solid var(--border); padding-top:16px;">
             <h4 style="margin:0 0 10px; font-size:14.5px;">1. Foto Identifikasi Karpet (Wajib di Awal)</h4>
             <div class="photo-upload-zone ${d.photos.length === 0 ? "is-required-warn" : ""}">
               <input type="file" id="no-photo-input" accept="image/*" capture="environment" multiple class="hidden" />
@@ -2261,19 +2313,8 @@ const App = (() => {
             <div id="no-items-list">
               ${renderItemsBuilderHtml(d.items, settings.catalog, "no")}
             </div>
-            <div style="background:var(--bg-subtle); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-top:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-              ${
-                isGaransi
-                  ? `<div style="font-size:13px; color:#5b21b6; font-weight:700;">🛡️ Klaim Garansi Bersih — Pencucian Ulang &amp; Antar-Jemput Gratis</div>
-                     <div style="font-size:18px; font-weight:800; color:#6d28d9;">Total: Rp 0 (GRATIS)</div>`
-                  : `<div style="font-size:13px; color:var(--ink-500);">
-                      Subtotal: <strong>${formatRupiah(pricing.subtotal)}</strong>
-                      ${pricing.discGmapsAmt > 0 ? ` • Diskon GMaps: <strong style="color:var(--green-600);">-${formatRupiah(pricing.discGmapsAmt)}</strong>` : ""}
-                      ${pricing.discPctAmt > 0 ? ` • ${esc(d.discount_label || "Diskon Khusus")} (${d.discount_percent}%): <strong style="color:var(--green-600);">-${formatRupiah(pricing.discPctAmt)}</strong>` : ""}
-                      ${isPickup ? ` • Ongkir: <strong>${pricing.deliveryFee > 0 ? formatRupiah(pricing.deliveryFee) : "GRATIS"}</strong>` : ""}
-                    </div>
-                    <div style="font-size:18px; font-weight:800; color:var(--cobalt-600);">Total: ${formatRupiah(pricing.total)}</div>`
-              }
+            <div id="no-pricing-summary" style="background:var(--bg-subtle); border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-top:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              ${buildNoPricingHtml()}
             </div>
           </div>
         `
@@ -2287,7 +2328,8 @@ const App = (() => {
         </button>
       </div>
       `,
-      "lg"
+      "lg",
+      renderOpts
     );
 
     // Sync simple fields into draft helper
@@ -2321,6 +2363,12 @@ const App = (() => {
     document.getElementById("m-close").addEventListener("click", closeModal);
     document.getElementById("m-cancel").addEventListener("click", closeModal);
 
+    const updateNoSummaryInPlace = () => {
+      syncDraftInputs();
+      const box = document.getElementById("no-pricing-summary");
+      if (box) box.innerHTML = buildNoPricingHtml();
+    };
+
     // Switch order type
     document.querySelectorAll("[data-set-type]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2330,7 +2378,7 @@ const App = (() => {
         if (d.measureNow && d.items.length === 0) {
           d.items.push(createDefaultCarpetItem(settings.catalog));
         }
-        renderNewOrderModal();
+        renderNewOrderModal({ preserveScroll: true });
       });
     });
 
@@ -2374,33 +2422,31 @@ const App = (() => {
             d.customer_landmark = picked.landmark || "";
             d.area = picked.area || "pangkalpinang";
             d.shareloc_url = picked.shareloc_url || "";
-            renderNewOrderModal();
+            renderNewOrderModal({ preserveScroll: true });
           }
         });
       });
     });
 
     document.getElementById("no-area").addEventListener("change", () => {
-      syncDraftInputs();
-      if (d.measureNow) renderNewOrderModal();
+      updateNoSummaryInPlace();
     });
     document.getElementById("no-is-warranty").addEventListener("change", () => {
       syncDraftInputs();
       if (d.is_warranty_order && !d.warranty_reason) d.warranty_reason = "Karpet masih bau";
-      renderNewOrderModal();
+      renderNewOrderModal({ preserveScroll: true });
     });
     document.querySelectorAll("[data-no-war-reason]").forEach((btn) => {
       btn.addEventListener("click", () => {
         syncDraftInputs();
         d.warranty_reason = btn.dataset.noWarReason;
-        renderNewOrderModal();
+        renderNewOrderModal({ preserveScroll: true });
       });
     });
     const noGm = document.getElementById("no-disc-gmaps");
     if (noGm) {
       noGm.addEventListener("change", () => {
-        syncDraftInputs();
-        if (d.measureNow) renderNewOrderModal();
+        updateNoSummaryInPlace();
       });
     }
     const noMusholaBtn = document.getElementById("no-preset-mushola");
@@ -2414,16 +2460,22 @@ const App = (() => {
           d.discount_percent = 10;
           d.discount_label = "Diskon Khusus Mushola";
         }
-        renderNewOrderModal();
+        renderNewOrderModal({ preserveScroll: true });
       });
     }
     const noPct = document.getElementById("no-disc-pct");
     if (noPct) {
-      noPct.addEventListener("change", () => {
-        syncDraftInputs();
-        if (d.discount_percent > 0 && !d.discount_label.trim()) d.discount_label = "Diskon Khusus";
-        if (d.measureNow) renderNewOrderModal();
+      noPct.addEventListener("input", () => {
+        const lblEl = document.getElementById("no-disc-label");
+        if (Number(noPct.value) > 0 && lblEl && !lblEl.value.trim()) {
+          lblEl.value = "Diskon Khusus";
+        }
+        updateNoSummaryInPlace();
       });
+    }
+    const noLbl = document.getElementById("no-disc-label");
+    if (noLbl) {
+      noLbl.addEventListener("input", () => updateNoSummaryInPlace());
     }
     document.getElementById("no-measure-now").addEventListener("change", (e) => {
       syncDraftInputs();
@@ -2431,7 +2483,10 @@ const App = (() => {
       if (d.measureNow && d.items.length === 0) {
         d.items.push(createDefaultCarpetItem(settings.catalog));
       }
-      renderNewOrderModal();
+      renderNewOrderModal({
+        preserveScroll: true,
+        scrollToSelector: d.measureNow ? "#no-measure-section" : null,
+      });
     });
 
     if (d.measureNow) {
@@ -2453,14 +2508,14 @@ const App = (() => {
             toast(err.message, "error");
           }
         }
-        renderNewOrderModal();
+        renderNewOrderModal({ preserveScroll: true });
       });
 
       document.querySelectorAll("[data-del-draft-photo]").forEach((btn) => {
         btn.addEventListener("click", () => {
           syncDraftInputs();
           d.photos.splice(Number(btn.dataset.delDraftPhoto), 1);
-          renderNewOrderModal();
+          renderNewOrderModal({ preserveScroll: true });
         });
       });
       document.querySelectorAll("[data-zoom-draft]").forEach((img) => {
@@ -2473,13 +2528,19 @@ const App = (() => {
       document.getElementById("no-add-item").addEventListener("click", () => {
         syncDraftInputs();
         d.items.push(createDefaultCarpetItem(settings.catalog));
-        renderNewOrderModal();
+        renderNewOrderModal({ preserveScroll: true });
       });
 
-      bindItemsBuilderEvents("no", d.items, settings.catalog, () => {
-        syncDraftInputs();
-        renderNewOrderModal();
-      });
+      bindItemsBuilderEvents(
+        "no",
+        d.items,
+        settings.catalog,
+        () => {
+          syncDraftInputs();
+          renderNewOrderModal({ preserveScroll: true });
+        },
+        () => updateNoSummaryInPlace()
+      );
     }
 
     document.getElementById("no-save-btn").addEventListener("click", async () => {
@@ -2680,7 +2741,7 @@ const App = (() => {
           </div>
           <div style="display:flex; gap:10px; align-items:center; justify-content:space-between; margin-top:8px; flex-wrap:wrap;">
             <input type="text" class="form-control" style="flex:1; min-width:180px; padding:7px 10px; font-size:12.5px;" data-${prefix}-field="note" data-idx="${idx}" value="${esc(it.note || "")}" placeholder="Catatan warna/motif/noda untuk identifikasi..." />
-            <div style="font-size:13px; font-weight:800; color:var(--ink-900); white-space:nowrap;">
+            <div data-${prefix}-row-total="${idx}" style="font-size:13px; font-weight:800; color:var(--ink-900); white-space:nowrap;">
               ${isSqm ? `${Number(it.area).toFixed(2)} m² × ${it.qty} = ` : `${it.qty} pcs = `}
               <span style="color:var(--cobalt-600);">${formatRupiah(it.subtotal)}</span>
             </div>
@@ -2691,12 +2752,14 @@ const App = (() => {
       .join("");
   }
 
-  function bindItemsBuilderEvents(prefix, items, catalog, onChange) {
+  function bindItemsBuilderEvents(prefix, items, catalog, onStructuralChange, onPriceUpdate = null) {
     document.querySelectorAll(`[data-${prefix}-field]`).forEach((el) => {
-      const evtName = el.tagName === "SELECT" ? "change" : "change";
+      const field = el.getAttribute(`data-${prefix}-field`);
+      const isStructural = field === "catalogId";
+      const evtName = isStructural ? "change" : "input";
+
       el.addEventListener(evtName, () => {
         const idx = Number(el.dataset.idx);
-        const field = el.getAttribute(`data-${prefix}-field`);
         const it = items[idx];
         if (!it) return;
 
@@ -2713,9 +2776,9 @@ const App = (() => {
             }
           }
         } else if (field === "length") {
-          it.length = Math.max(0.1, Number(el.value) || 0.1);
+          it.length = Math.max(0, Number(el.value) || 0);
         } else if (field === "width") {
-          it.width = Math.max(0.1, Number(el.value) || 0.1);
+          it.width = Math.max(0, Number(el.value) || 0);
         } else if (field === "qty") {
           it.qty = Math.max(1, parseInt(el.value, 10) || 1);
         } else if (field === "note") {
@@ -2729,14 +2792,25 @@ const App = (() => {
           it.area = 0;
           it.subtotal = Math.round(it.qty * it.unitPrice);
         }
-        onChange();
+
+        if (isStructural) {
+          onStructuralChange();
+        } else {
+          const rowTot = document.querySelector(`[data-${prefix}-row-total="${idx}"]`);
+          if (rowTot) {
+            rowTot.innerHTML = `${
+              it.mode === "sqm" ? `${Number(it.area).toFixed(2)} m² × ${it.qty} = ` : `${it.qty} pcs = `
+            }<span style="color:var(--cobalt-600);">${formatRupiah(it.subtotal)}</span>`;
+          }
+          if (onPriceUpdate) onPriceUpdate();
+        }
       });
     });
 
     document.querySelectorAll(`[data-${prefix}-del-item]`).forEach((btn) => {
       btn.addEventListener("click", () => {
         items.splice(Number(btn.getAttribute(`data-${prefix}-del-item`)), 1);
-        onChange();
+        onStructuralChange();
       });
     });
   }
@@ -2750,7 +2824,7 @@ const App = (() => {
     renderOrderDetailModal();
   }
 
-  function renderOrderDetailModal() {
+  function renderOrderDetailModal(renderOpts = {}) {
     const { settings } = CKB_DB.getState();
     const o = activeOrderDraft;
     if (!o) return;
@@ -2970,11 +3044,11 @@ const App = (() => {
                 </button>
                 <label style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:13px; cursor:pointer;">
                   <input type="checkbox" id="od-disc-gmaps" ${o.discount_gmaps ? "checked" : ""} />
-                  ⭐ Diskon 10% Review Google Maps (${formatRupiah(calc.discGmapsAmt)})
+                  ⭐ Diskon 10% Review Google Maps (<span id="od-gmaps-amt">${formatRupiah(calc.discGmapsAmt)}</span>)
                 </label>
               </div>
               <div class="form-group">
-                <label class="form-label">Diskon Khusus (%) — ${formatRupiah(calc.discPctAmt)}</label>
+                <label class="form-label">Diskon Khusus (%) — <span id="od-pct-amt">${formatRupiah(calc.discPctAmt)}</span></label>
                 <input type="number" min="0" max="100" step="1" class="form-control" id="od-disc-pct" value="${esc(o.discount_percent || 0)}" />
               </div>
               <div class="form-group">
@@ -3002,7 +3076,7 @@ const App = (() => {
               }
               <div class="form-group span-2" style="align-items:flex-end; border-top:1px solid var(--border); padding-top:10px;">
                 <div style="font-size:12px; color:var(--ink-500);">Total Akhir</div>
-                <div style="font-size:22px; font-weight:800; color:var(--cobalt-600);">${formatRupiah(calc.total)}</div>
+                <div id="od-grand-total" style="font-size:22px; font-weight:800; color:var(--cobalt-600);">${formatRupiah(calc.total)}</div>
               </div>
             </div>
           `
@@ -3069,7 +3143,8 @@ const App = (() => {
         </div>
       </div>
       `,
-      "lg"
+      "lg",
+      renderOpts
     );
 
     const syncOrderFields = () => {
@@ -3145,6 +3220,32 @@ const App = (() => {
       renderCurrentView();
     };
 
+    const updateOdPricingInPlace = () => {
+      syncOrderFields();
+      const priced = calcItemsPricing(
+        o.items,
+        o.area,
+        o.order_type,
+        o.discount_gmaps,
+        0,
+        settings,
+        o.custom_fee_override ?? null,
+        {
+          discountPercent: o.discount_percent,
+          discountNominal: o.discount_nominal,
+          isWarrantyOrder: isGaransi,
+        }
+      );
+      const gmAmt = document.getElementById("od-gmaps-amt");
+      if (gmAmt) gmAmt.textContent = formatRupiah(priced.discGmapsAmt);
+      const pctAmt = document.getElementById("od-pct-amt");
+      if (pctAmt) pctAmt.textContent = formatRupiah(priced.discPctAmt);
+      const feeEl = document.getElementById("od-delivery-fee");
+      if (feeEl && o.custom_fee_override === null) feeEl.value = priced.deliveryFee;
+      const gt = document.getElementById("od-grand-total");
+      if (gt) gt.textContent = formatRupiah(priced.total);
+    };
+
     document.getElementById("m-close").addEventListener("click", closeModal);
     document.getElementById("od-open-tags").addEventListener("click", async () => {
       await persistDraft("Membuka label Tag Karpet...");
@@ -3175,7 +3276,7 @@ const App = (() => {
           { status: target, at: new Date().toISOString(), note: "Status diperbarui" },
         ];
         await persistDraft(`Status diubah ke: ${getStatusMeta(target, o.order_type).label}`);
-        renderOrderDetailModal();
+        renderOrderDetailModal({ preserveScroll: true });
       });
     });
 
@@ -3186,7 +3287,7 @@ const App = (() => {
         await persistDraft("Pesanan disimpan");
         await sendDropoffReadyNotification(o.id);
         activeOrderDraft = structuredClone(CKB_DB.getState().orders.find((x) => x.id === o.id));
-        renderOrderDetailModal();
+        renderOrderDetailModal({ preserveScroll: true });
       });
     }
 
@@ -3209,14 +3310,14 @@ const App = (() => {
           toast(err.message, "error");
         }
       }
-      renderOrderDetailModal();
+      renderOrderDetailModal({ preserveScroll: true });
     });
 
     document.querySelectorAll("[data-del-od-photo]").forEach((btn) => {
       btn.addEventListener("click", () => {
         syncOrderFields();
         o.photos.splice(Number(btn.dataset.delOdPhoto), 1);
-        renderOrderDetailModal();
+        renderOrderDetailModal({ preserveScroll: true });
       });
     });
     document.querySelectorAll("[data-zoom-od]").forEach((img) => {
@@ -3231,13 +3332,22 @@ const App = (() => {
       syncOrderFields();
       o.items.push(createDefaultCarpetItem(settings.catalog));
       o.custom_fee_override = null;
-      renderOrderDetailModal();
+      renderOrderDetailModal({ preserveScroll: true });
     });
-    bindItemsBuilderEvents("od", o.items, settings.catalog, () => {
-      syncOrderFields();
-      o.custom_fee_override = null;
-      renderOrderDetailModal();
-    });
+    bindItemsBuilderEvents(
+      "od",
+      o.items,
+      settings.catalog,
+      () => {
+        syncOrderFields();
+        o.custom_fee_override = null;
+        renderOrderDetailModal({ preserveScroll: true });
+      },
+      () => {
+        o.custom_fee_override = null;
+        updateOdPricingInPlace();
+      }
+    );
 
     if (!isGaransi) {
       document.getElementById("od-preset-mushola").addEventListener("click", () => {
@@ -3249,26 +3359,24 @@ const App = (() => {
           o.discount_percent = 10;
           o.discount_label = "Diskon Khusus Mushola";
         }
-        renderOrderDetailModal();
+        renderOrderDetailModal({ preserveScroll: true });
       });
       document.getElementById("od-disc-gmaps").addEventListener("change", () => {
-        syncOrderFields();
-        renderOrderDetailModal();
+        updateOdPricingInPlace();
       });
-      document.getElementById("od-disc-pct").addEventListener("change", () => {
-        syncOrderFields();
-        if (o.discount_percent > 0 && !o.discount_label.trim()) o.discount_label = "Diskon Khusus";
-        renderOrderDetailModal();
+      document.getElementById("od-disc-pct").addEventListener("input", () => {
+        const lblEl = document.getElementById("od-disc-label");
+        const pctEl = document.getElementById("od-disc-pct");
+        if (Number(pctEl.value) > 0 && lblEl && !lblEl.value.trim()) lblEl.value = "Diskon Khusus";
+        updateOdPricingInPlace();
       });
-      document.getElementById("od-disc-nominal").addEventListener("change", () => {
-        syncOrderFields();
-        renderOrderDetailModal();
+      document.getElementById("od-disc-nominal").addEventListener("input", () => {
+        updateOdPricingInPlace();
       });
       const feeInp = document.getElementById("od-delivery-fee");
       if (feeInp) {
-        feeInp.addEventListener("change", () => {
-          syncOrderFields();
-          renderOrderDetailModal();
+        feeInp.addEventListener("input", () => {
+          updateOdPricingInPlace();
         });
       }
     }
@@ -3577,19 +3685,16 @@ const App = (() => {
     });
   }
 
-  // ==================== MODAL: NOTA DIGITAL (WA + PNG + PRINT) ====================
+  // ==================== MODAL: NOTA DIGITAL (GAMBAR PNG KE WA + PRINT) ====================
   function openNotaModal(orderId) {
     const { orders, settings } = CKB_DB.getState();
     const order = orders.find((o) => o.id === orderId);
     if (!order) return;
 
-    const waText = WA_TEMPLATES.notaDigital(order, settings.business);
-    const waAttrs = waLinkAttrs(order.customer_phone, waText);
-
     openModal(
       `
       <div class="modal-head">
-        <h3 class="modal-title">🧾 Nota Digital — ${esc(order.order_number)}</h3>
+        <h3 class="modal-title">Nota Digital — ${esc(order.order_number)}</h3>
         <button type="button" class="modal-close" id="m-close">×</button>
       </div>
       <div class="modal-body" style="background:var(--bg-app);">
@@ -3597,14 +3702,10 @@ const App = (() => {
       </div>
       <div class="modal-foot" style="justify-content:space-between;">
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-secondary btn-sm" id="nota-print-btn">🖨️ Cetak / PDF</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="nota-copy-wa-btn">📋 Salin Teks WA</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="nota-print-btn">Cetak / PDF</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="nota-png-btn">Unduh Gambar</button>
         </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-secondary" id="nota-png-btn">🖼️ Unduh Gambar (PNG)</button>
-          <button type="button" class="btn btn-primary" id="nota-share-btn">📤 Bagikan Gambar</button>
-          <a class="btn btn-wa" ${waAttrs}>💬 Kirim Nota ke WA</a>
-        </div>
+        <button type="button" class="btn btn-wa" id="nota-send-img-wa" disabled>Menyiapkan Gambar...</button>
       </div>
       `,
       "lg"
@@ -3612,27 +3713,59 @@ const App = (() => {
 
     document.getElementById("m-close").addEventListener("click", closeModal);
 
-    document.getElementById("nota-copy-wa-btn").addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(waText);
-        toast("Teks nota rapi disalin! Tinggal Ctrl+V / Tempel di WhatsApp.", "success");
-      } catch (_) {
-        toast("Gagal menyalin otomatis, gunakan tombol Kirim Nota ke WA.", "warn");
-      }
-    });
+    // Pre-generate PNG immediately when modal opens so Android APK's navigator.share()
+    // runs synchronously inside the user's tap gesture (never loses user activation!).
+    let prebuiltPng = null;
+    const sendBtn = document.getElementById("nota-send-img-wa");
+    CKB_NOTA.preparePngFile(order, settings)
+      .then((ready) => {
+        prebuiltPng = ready;
+        if (sendBtn) {
+          sendBtn.disabled = false;
+          sendBtn.textContent = "Kirim Gambar Nota ke WA";
+        }
+      })
+      .catch(() => {
+        if (sendBtn) {
+          sendBtn.disabled = false;
+          sendBtn.textContent = "Kirim Gambar Nota ke WA";
+        }
+      });
 
     document.getElementById("nota-png-btn").addEventListener("click", async () => {
-      await CKB_NOTA.downloadPng(order, settings);
-      toast(`Nota-${order.order_number}.png berhasil diunduh — siap kirim ke WA!`, "success");
+      if (prebuiltPng && prebuiltPng.blob) {
+        const url = URL.createObjectURL(prebuiltPng.blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = prebuiltPng.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      } else {
+        await CKB_NOTA.downloadPng(order, settings);
+      }
+      toast(`Nota-${order.order_number}.png berhasil diunduh!`, "success");
     });
 
-    document.getElementById("nota-share-btn").addEventListener("click", async () => {
+    sendBtn.addEventListener("click", async () => {
+      const introText = WA_TEMPLATES.pengantarNota(order, settings.business);
       try {
-        const res = await CKB_NOTA.sharePng(order, settings);
-        if (res === "downloaded") {
-          toast("Gambar Nota PNG diunduh (bagikan langsung ke WhatsApp)", "success");
+        const res = await CKB_NOTA.sendImageToWA(order, settings, introText, prebuiltPng);
+        if (res.method === "shared") {
+          toast("Gambar Nota & sapaan berhasil dibagikan!", "success");
+        } else if (res.method === "shared_file_only") {
+          toast("Gambar Nota dibagikan! Sapaan juga sudah disalin — tinggal tempel di caption WA.", "success");
+        } else if (res.method === "clipboard") {
+          openWaLink(order.customer_phone, introText);
+          toast("Gambar Nota disalin & sapaan sudah terisi! Tekan Cmd+V / Ctrl+V di chat WA lalu kirim.", "success");
+        } else if (res.method === "downloaded") {
+          openWaLink(order.customer_phone, introText);
+          toast("Gambar Nota tersimpan di Download/Galeri & sapaan sudah terisi! Lampirkan gambarnya di chat WA.", "info");
         }
-      } catch (_) {}
+      } catch (err) {
+        toast("Gagal menyiapkan gambar nota: " + (err?.message || ""), "error");
+      }
     });
 
     document.getElementById("nota-print-btn").addEventListener("click", () => {

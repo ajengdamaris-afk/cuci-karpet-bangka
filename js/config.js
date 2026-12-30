@@ -244,17 +244,19 @@ function isAndroidDevice() {
   return /Android/i.test(navigator.userAgent || "");
 }
 
-function buildWALink(phone, message, waAppPref = "business") {
+function buildWALink(phone, message = "", waAppPref = "business") {
   const wa = normalizePhoneWA(phone);
   if (!wa) return "#";
-  const encoded = encodeURIComponent(message);
+  const hasMsg = Boolean(String(message || "").trim());
+  const encoded = hasMsg ? encodeURIComponent(message) : "";
+  const query = hasMsg ? `phone=${wa}&text=${encoded}` : `phone=${wa}`;
   // api.whatsapp.com/send avoids wa.me double-redirect UTF-8 issues on Windows/Mac PC
-  const webUrl = `https://api.whatsapp.com/send?phone=${wa}&text=${encoded}`;
+  const webUrl = `https://api.whatsapp.com/send?${query}`;
 
   // On Android devices, force WhatsApp Business (com.whatsapp.w4b) when preferred,
   // with automatic fallback to api.whatsapp.com if WA Business is not installed.
   if (isAndroidDevice() && waAppPref === "business") {
-    return `intent://send?phone=${wa}&text=${encoded}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(
+    return `intent://send?${query}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(
       webUrl
     )};end`;
   }
@@ -402,6 +404,29 @@ const WA_TEMPLATES = {
       `- Lokasi: ${biz.address}\n` +
       `${tagihan}\n\n` +
       `Ditunggu kedatangannya ya Kak. Jika ada kendala atau butuh bantuan, langsung balas pesan ini. Terima kasih.`
+    );
+  },
+
+  pengantarNota(order, biz) {
+    const tagCode = getShortTagCode(order);
+    const isGaransi = Boolean(order.is_warranty_order);
+    if (isGaransi) {
+      return (
+        `Halo Kak ${order.customer_name},\n` +
+        `Berikut kami kirimkan Nota *Garansi Cuci Ulang (GRATIS - Rp 0)* dari *${biz.name}* ` +
+        `(Kode Tag: *${tagCode}* / No. Nota: *${order.order_number}*).\n\n` +
+        `Terima kasih, kami pastikan karpet Kakak dicuci ulang hingga bersih dan segar kembali!`
+      );
+    }
+    const estLine = order.due_date
+      ? `Estimasi pengerjaan ${biz.slaDays || 7} hari (perkiraan selesai: *${formatDateID(order.due_date)}*).`
+      : `Estimasi pengerjaan ${biz.slaDays || 7} hari.`;
+    return (
+      `Halo Kak ${order.customer_name},\n` +
+      `Berikut kami kirimkan Nota Digital cuci karpet dari *${biz.name}* ` +
+      `(Kode Tag: *${tagCode}* / No. Nota: *${order.order_number}*).\n\n` +
+      `${estLine}\n` +
+      `Terima kasih telah mempercayakan karpetnya kepada kami!`
     );
   },
 
