@@ -26,10 +26,31 @@ const CKB_DB = (() => {
     return { enabled: false, url: "", anonKey: "" };
   }
 
+  function normalizeSupabaseUrl(rawUrl) {
+    let u = String(rawUrl || "").trim().replace(/^["']|["']$/g, "");
+    if (!u) return "";
+    // If user copied Supabase Dashboard URL: https://supabase.com/dashboard/project/<ref>/...
+    const dashMatch = u.match(/supabase\.com\/dashboard\/project\/([a-z0-9]+)/i);
+    if (dashMatch) {
+      return `https://${dashMatch[1]}.supabase.co`;
+    }
+    if (!/^https?:\/\//i.test(u)) {
+      u = "https://" + u;
+    }
+    try {
+      const parsed = new URL(u);
+      // Always keep clean origin (strips accidental /rest/v1, /auth/v1, trailing paths)
+      return parsed.origin;
+    } catch (_) {
+      return u.replace(/\/rest\/v1.*$/i, "").replace(/\/+$/, "");
+    }
+  }
+
   function saveCloudConfig(cfg) {
+    const cleanUrl = normalizeSupabaseUrl(cfg.url);
     cloudConfig = {
-      enabled: Boolean(cfg.enabled && cfg.url && cfg.anonKey),
-      url: String(cfg.url || "").trim().replace(/\/+$/, ""),
+      enabled: Boolean(cfg.enabled && cleanUrl && cfg.anonKey),
+      url: cleanUrl,
       anonKey: String(cfg.anonKey || "").trim(),
     };
     localStorage.setItem(LS_CLOUD_KEY, JSON.stringify(cloudConfig));
@@ -156,13 +177,24 @@ const CKB_DB = (() => {
   }
 
   // ---- Supabase REST helpers ----
+  function buildSbHeaders(key, extra = {}) {
+    const cleanKey = String(key || "").trim();
+    const headers = {
+      apikey: cleanKey,
+      ...extra,
+    };
+    // Legacy JWT anon key (eyJ...) supports Bearer; new sb_publishable_ keys only use apikey header
+    if (!cleanKey.startsWith("sb_publishable_")) {
+      headers.Authorization = `Bearer ${cleanKey}`;
+    }
+    return headers;
+  }
+
   async function sbFetch(table, method = "GET", body = null, query = "") {
     const url = `${cloudConfig.url}/rest/v1/${table}${query ? "?" + query : ""}`;
-    const headers = {
-      apikey: cloudConfig.anonKey,
-      Authorization: `Bearer ${cloudConfig.anonKey}`,
+    const headers = buildSbHeaders(cloudConfig.anonKey, {
       "Content-Type": "application/json",
-    };
+    });
     if (method === "POST") {
       headers["Prefer"] = "resolution=merge-duplicates,return=representation";
     }
@@ -181,18 +213,36 @@ const CKB_DB = (() => {
   }
 
   async function testSupabaseConnection(url, anonKey) {
-    const cleanUrl = String(url || "").trim().replace(/\/+$/, "");
+    const cleanUrl = normalizeSupabaseUrl(url);
+    const cleanKey = String(anonKey || "").trim();
+    if (!cleanUrl || !cleanUrl.includes(".supabase.co")) {
+      throw new Error(
+        "Project URL harus berformat https://xxxxx.supabase.co (ambil dari Supabase → Project Settings → Data API)."
+      );
+    }
     const resp = await fetch(`${cleanUrl}/rest/v1/ckb_settings?select=key&limit=1`, {
-      headers: {
-        apikey: anonKey.trim(),
-        Authorization: `Bearer ${anonKey.trim()}`,
-      },
+      headers: buildSbHeaders(cleanKey),
     });
     if (!resp.ok) {
       const txt = await resp.text();
+      if (txt.includes("PGRST125")) {
+        throw new Error(
+          "Format Project URL tidak valid (PGRST125). Pastikan hanya https://xxxxx.supabase.co tanpa tambahan /rest/v1 di belakangnya."
+        );
+      }
+      if (txt.includes("PGRST205") || txt.includes("42P01") || txt.includes("Could not find the table")) {
+        throw new Error(
+          "Koneksi Supabase berhasil, tapi tabel ckb_settings belum dibuat! Jalankan dulu isi file supabase-schema.sql di Supabase → SQL Editor."
+        );
+      }
+      if (resp.status === 401 || txt.includes("Invalid API key")) {
+        throw new Error(
+          "Anon Public Key tidak valid (401). Salin ulang kunci 'anon public' (atau publishable key) dari Supabase → Project Settings → API Keys."
+        );
+      }
       throw new Error(`Gagal terhubung (${resp.status}): ${txt}`);
     }
-    return true;
+    return cleanUrl;
   }
 
   // ---- Init & Load ----
@@ -331,6 +381,38 @@ const CKB_DB = (() => {
     const idx = state.customers.findIndex((c) => c.id === record.id);
     if (idx >= 0) state.customers[idx] = record;
     else state.customers.unshift(record);
+
+    // Automatically propagate updated customer name/phone (and address/shareloc on active orders)
+    // to all linked orders so Pesanan, Kurir, Dashboard, & Nota always stay in sync!
+    const updatedOrders = [];
+    state.orders = state.orders.map((o) => {
+      if (o.customer_id !== record.id) return o;
+      const isActive = o.status !== "selesai";
+      const next = {
+        ...o,
+        customer_name: record.name,
+        customer_phone: record.phone,
+        customer_address: isActive || !o.customer_address ? record.address : o.customer_address,
+        customer_landmark: isActive || !o.customer_landmark ? record.landmark : o.customer_landmark,
+        area: isActive ? record.area : o.area,
+        shareloc_url: isActive || !o.shareloc_url ? record.shareloc_url : o.shareloc_url,
+        updated_at: ts,
+      };
+      const changed =
+        next.customer_name !== o.customer_name ||
+        next.customer_phone !== o.customer_phone ||
+        next.customer_address !== o.customer_address ||
+        next.customer_landmark !== o.customer_landmark ||
+        next.area !== o.area ||
+        next.shareloc_url !== o.shareloc_url;
+      if (changed) updatedOrders.push(next);
+      return next;
+    });
+
+    if (updatedOrders.length > 0 && mode === "supabase") {
+      await sbFetch("ckb_orders", "POST", updatedOrders.map(packOrderForDb));
+    }
+
     cacheToLocal();
     return record;
   }
@@ -416,23 +498,66 @@ const CKB_DB = (() => {
     return merged;
   }
 
-  async function pushLocalStateToSupabase() {
+  async function pushStateObjToSupabase(targetState) {
     if (!cloudConfig.enabled) throw new Error("Konfigurasi Supabase belum aktif");
     const ts = new Date().toISOString();
-    const settingRows = Object.entries(state.settings).map(([key, value]) => ({
+    const settingRows = Object.entries(targetState.settings || {}).map(([key, value]) => ({
       key,
       value,
       updated_at: ts,
     }));
-    await sbFetch("ckb_settings", "POST", settingRows);
-    if (state.customers.length > 0) {
-      await sbFetch("ckb_customers", "POST", state.customers);
+    if (settingRows.length > 0) {
+      await sbFetch("ckb_settings", "POST", settingRows);
     }
-    if (state.orders.length > 0) {
-      await sbFetch("ckb_orders", "POST", state.orders.map(packOrderForDb));
+    if ((targetState.customers || []).length > 0) {
+      await sbFetch("ckb_customers", "POST", targetState.customers);
+    }
+    if ((targetState.orders || []).length > 0) {
+      await sbFetch("ckb_orders", "POST", targetState.orders.map(packOrderForDb));
     }
     mode = "supabase";
     return true;
+  }
+
+  async function pushLocalStateToSupabase() {
+    return pushStateObjToSupabase(state);
+  }
+
+  // Safe cloud activation: NEVER wipes local data when connecting to a brand-new empty Supabase!
+  async function connectAndSyncSupabase(url, anonKey) {
+    const cleanUrl = await testSupabaseConnection(url, anonKey);
+    const localSnapshot = structuredClone(state);
+    try {
+      localStorage.setItem("ckb_app_backup_pre_cloud", JSON.stringify(localSnapshot));
+    } catch (_) {}
+
+    saveCloudConfig({ enabled: true, url: cleanUrl, anonKey });
+
+    const [setRows, custRows, ordRows] = await Promise.all([
+      sbFetch("ckb_settings", "GET", null, "select=*"),
+      sbFetch("ckb_customers", "GET", null, "select=*&order=updated_at.desc"),
+      sbFetch("ckb_orders", "GET", null, "select=*&order=created_at.desc"),
+    ]);
+
+    const cloudEmpty =
+      (!custRows || custRows.length === 0) &&
+      (!ordRows || ordRows.length === 0) &&
+      (!setRows || setRows.length === 0);
+
+    const localHasData =
+      (localSnapshot.customers || []).length > 0 ||
+      (localSnapshot.orders || []).length > 0 ||
+      (localSnapshot.settings?.business?.bankAccounts || []).length > 0 ||
+      Boolean(localSnapshot.settings?.business?.qrisImage);
+
+    if (cloudEmpty && localHasData) {
+      await pushStateObjToSupabase(localSnapshot);
+      await init();
+      return { uploadedLocal: true };
+    }
+
+    await init();
+    return { uploadedLocal: false };
   }
 
   async function importBackup(jsonData, replace = true) {
@@ -493,6 +618,7 @@ const CKB_DB = (() => {
     getCloudConfig,
     saveCloudConfig,
     testSupabaseConnection,
+    connectAndSyncSupabase,
     pushLocalStateToSupabase,
     saveCustomer,
     deleteCustomer,

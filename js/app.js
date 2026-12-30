@@ -1866,10 +1866,13 @@ const App = (() => {
         return;
       }
       try {
-        await CKB_DB.testSupabaseConnection(sbUrl, sbKey);
-        CKB_DB.saveCloudConfig({ enabled: true, url: sbUrl, anonKey: sbKey });
-        await CKB_DB.init();
-        toast("Berhasil terhubung ke Supabase Cloud! Mode Online aktif.", "success");
+        const res = await CKB_DB.connectAndSyncSupabase(sbUrl, sbKey);
+        toast(
+          res.uploadedLocal
+            ? "Terhubung ke Supabase & seluruh data lokal otomatis diunggah ke Cloud!"
+            : "Berhasil terhubung ke Supabase Cloud! Mode Online aktif.",
+          "success"
+        );
         renderCurrentView();
       } catch (err) {
         toast(err.message, "error");

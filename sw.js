@@ -1,5 +1,5 @@
 /* Cuci Karpet Bangka — Service Worker (Network-first with instant fresh JS/CSS) */
-const CACHE_NAME = "ckb-operasional-v6";
+const CACHE_NAME = "ckb-operasional-v9";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -37,7 +37,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.hostname.includes("supabase.co")) return;
 
   event.respondWith(
-    fetch(req)
+    fetch(new Request(req, { cache: "no-cache" }))
       .then((res) => {
         if (res && res.status === 200 && res.type === "basic") {
           const clone = res.clone();
