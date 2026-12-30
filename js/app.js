@@ -3688,11 +3688,14 @@ const App = (() => {
     });
   }
 
-  // ==================== MODAL: NOTA DIGITAL (GAMBAR PNG KE WA + PRINT) ====================
+  // ==================== MODAL: NOTA DIGITAL (LANGSUNG KIRIM TEKS WA + PNG + PRINT) ====================
   function openNotaModal(orderId) {
     const { orders, settings } = CKB_DB.getState();
     const order = orders.find((o) => o.id === orderId);
     if (!order) return;
+
+    const waText = WA_TEMPLATES.notaDigital(order, settings.business);
+    const waAttrs = waLinkAttrs(order.customer_phone, waText);
 
     openModal(
       `
@@ -3707,8 +3710,9 @@ const App = (() => {
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn-secondary btn-sm" id="nota-print-btn">Cetak / PDF</button>
           <button type="button" class="btn btn-secondary btn-sm" id="nota-png-btn">Unduh Gambar</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="nota-copy-wa-btn">Salin Teks</button>
         </div>
-        <button type="button" class="btn btn-wa" id="nota-send-img-wa" disabled>Menyiapkan Gambar...</button>
+        <a class="btn btn-wa" ${waAttrs}>Kirim Nota ke WA</a>
       </div>
       `,
       "lg"
@@ -3716,59 +3720,18 @@ const App = (() => {
 
     document.getElementById("m-close").addEventListener("click", closeModal);
 
-    // Pre-generate PNG immediately when modal opens so Android APK's navigator.share()
-    // runs synchronously inside the user's tap gesture (never loses user activation!).
-    let prebuiltPng = null;
-    const sendBtn = document.getElementById("nota-send-img-wa");
-    CKB_NOTA.preparePngFile(order, settings)
-      .then((ready) => {
-        prebuiltPng = ready;
-        if (sendBtn) {
-          sendBtn.disabled = false;
-          sendBtn.textContent = "Kirim Gambar Nota ke WA";
-        }
-      })
-      .catch(() => {
-        if (sendBtn) {
-          sendBtn.disabled = false;
-          sendBtn.textContent = "Kirim Gambar Nota ke WA";
-        }
-      });
-
-    document.getElementById("nota-png-btn").addEventListener("click", async () => {
-      if (prebuiltPng && prebuiltPng.blob) {
-        const url = URL.createObjectURL(prebuiltPng.blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = prebuiltPng.filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-      } else {
-        await CKB_NOTA.downloadPng(order, settings);
+    document.getElementById("nota-copy-wa-btn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(waText);
+        toast("Teks nota disalin! Tinggal tempel di WhatsApp.", "success");
+      } catch (_) {
+        toast("Gagal menyalin otomatis, gunakan tombol Kirim Nota ke WA.", "warn");
       }
-      toast(`Nota-${order.order_number}.png berhasil diunduh!`, "success");
     });
 
-    sendBtn.addEventListener("click", async () => {
-      const introText = WA_TEMPLATES.pengantarNota(order, settings.business);
-      try {
-        const res = await CKB_NOTA.sendImageToWA(order, settings, introText, prebuiltPng);
-        if (res.method === "shared") {
-          toast("Gambar Nota & sapaan berhasil dibagikan!", "success");
-        } else if (res.method === "shared_file_only") {
-          toast("Gambar Nota dibagikan! Sapaan juga sudah disalin — tinggal tempel di caption WA.", "success");
-        } else if (res.method === "clipboard") {
-          openWaLink(order.customer_phone, introText);
-          toast("Gambar Nota disalin & sapaan sudah terisi! Tekan Cmd+V / Ctrl+V di chat WA lalu kirim.", "success");
-        } else if (res.method === "downloaded") {
-          openWaLink(order.customer_phone, introText);
-          toast("Gambar Nota tersimpan di Download/Galeri & sapaan sudah terisi! Lampirkan gambarnya di chat WA.", "info");
-        }
-      } catch (err) {
-        toast("Gagal menyiapkan gambar nota: " + (err?.message || ""), "error");
-      }
+    document.getElementById("nota-png-btn").addEventListener("click", async () => {
+      await CKB_NOTA.downloadPng(order, settings);
+      toast(`Nota-${order.order_number}.png berhasil diunduh!`, "success");
     });
 
     document.getElementById("nota-print-btn").addEventListener("click", () => {

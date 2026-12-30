@@ -434,9 +434,12 @@ const WA_TEMPLATES = {
     const isGaransi = Boolean(order.is_warranty_order);
     const tagCode = getShortTagCode(order);
     const lines = [
+      `Halo Kak ${order.customer_name},`,
       isGaransi
-        ? `*NOTA GARANSI CUCI ULANG (GRATIS) - ${biz.name.toUpperCase()}*`
-        : `*NOTA DIGITAL - ${biz.name.toUpperCase()}*`,
+        ? `Berikut *Nota Garansi Cuci Ulang (GRATIS - Rp 0)* dari *${biz.name}*:`
+        : `Berikut *Nota Digital* cuci karpet dari *${biz.name}*:`,
+      ``,
+      `*${biz.name.toUpperCase()}*`,
       `_${biz.tagline}_`,
       `Alamat: ${biz.address}`,
       `WA: ${biz.phoneDisplay} | ${biz.social}`,
