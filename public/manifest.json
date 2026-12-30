@@ -1,0 +1,26 @@
+{
+  "name": "Cuci Karpet Bangka — Operasional",
+  "short_name": "Cuci Karpet",
+  "description": "Aplikasi internal operasional Cuci Karpet Bangka: pemesanan, jadwal antar-jemput kurir, nota digital WA, dan histori pelanggan.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#061325",
+  "theme_color": "#061325",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
