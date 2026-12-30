@@ -1,5 +1,5 @@
 /* Cuci Karpet Bangka — Service Worker (Network-first with offline shell cache) */
-const CACHE_NAME = "ckb-operasional-v3";
+const CACHE_NAME = "ckb-operasional-v5";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
